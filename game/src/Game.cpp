@@ -2175,6 +2175,10 @@ namespace gl3 {
                                 float impactSpeed)
     {
         if (!body) return;
+        if(body->material==9u)
+        {
+            return;
+        }
 
         const CollisionDecision decision = decideCollisionResponse(*body, nullptr, hitPos, hitNormal, impactSpeed);
         const auto& rule = materialRules[body->material];
@@ -2220,8 +2224,7 @@ namespace gl3 {
             return;
         }*/
 
-        //if(body->mass*impactSpeed<500.0f)
-        if(false)
+        if(impactSpeed<500.0f)
         {
             SoLoud::handle h = g_SoundManager.playSound3D(
                     SoundID::Collision,
@@ -2287,8 +2290,8 @@ namespace gl3 {
                 tint+=(spell->formationColor/glm::vec3(10));
                 tint+=variance;
 
-                const float kMinSplitSpeed = 30.0f;     // tune
-                const size_t kMinSplitVoxels = 20;     // tune: don't split tiny pieces
+                const float kMinSplitSpeed = 30.0f;
+                const size_t kMinSplitVoxels = 15   ;
 
                 if (auto* spell = spellSystem->findSpellById(spellId)) {
                     bool canSplit = impactSpeed > kMinSplitSpeed
@@ -2297,7 +2300,7 @@ namespace gl3 {
                                     && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
                     if (canSplit) {
                         spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
-                                                             hitPos, hitNormal, 1.0f, impactSpeed);
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
                     }
                 }
                 spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
@@ -3243,6 +3246,8 @@ namespace gl3 {
             return;
         }
 
+
+
         auto applyDamageToOneBody = [&](gl3::VoxelPhysicsBody* self,
                                         gl3::VoxelPhysicsBody* other,
                                         bool ignoreThisSide)
@@ -3275,15 +3280,109 @@ namespace gl3 {
         };
 
         // Apply to BOTH sides
-        if(bodyB&&bodyA) {
+        if(bodyB&&bodyA&&impactSpeed<500.0f) {
             applyDamageToOneBody(bodyA, bodyB, dA.ignoreCollision);
             applyDamageToOneBody(bodyB, bodyA, dB.ignoreCollision);
+            spawnImpactEffect(hitPos, hitNormal, impactSpeed, 100.0f, glm::vec3(0.45f));
+            return;
         }
 
         if (dA.stick || dB.stick) return;
 
-        // keep your existing impact VFX (optional)
-        spawnImpactEffect(hitPos, hitNormal, impactSpeed, 100.0f, glm::vec3(0.45f));
+        if(bodyA->mass<bodyB->mass)
+        {
+            SoLoud::handle h = g_SoundManager.playSound3D(
+                    SoundID::CollisionBreak,
+                    hitPos,
+                    glm::sqrt(impactSpeed)/100,  // volume
+                    1.0f   // pitch
+            );
+
+            std::mt19937 rng(std::random_device{}());
+            std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
+
+            uint64_t spellId = (uint64_t)(uintptr_t)bodyA->userData;
+            if (auto* spell = spellSystem->findSpellById(spellId)) {
+                float mass = spell->physicsBody ? spell->physicsBody->mass : 1.0f;
+
+                float craterStrength = glm::sqrt((impactSpeed * glm::pow(mass,1)*spell->physicsBody->radius)) / 30.0f;
+                float spellRadius = glm::max(spell->physicsBody->radius, 0.001f);
+
+                // Estimate removed voxels from crater strength
+                float removedVoxelEstimate = craterStrength * 40.0f;
+
+                /*glm::vec3 tint = spell->formationColor;
+                if (glm::length(tint) < 0.001f) {
+                    tint = glm::vec3(0.45f, 0.45f, 0.45f);
+                }*/
+                glm::vec3 tint = glm::vec3(0.45f, 0.45f, 0.45f);
+                glm::vec3 variance = glm::vec3(dist(rng));
+                tint+=(spell->formationColor/glm::vec3(10));
+                tint+=variance;
+
+                const float kMinSplitSpeed = 30.0f;
+                const size_t kMinSplitVoxels = 15   ;
+
+                if (auto* spell = spellSystem->findSpellById(spellId)) {
+                    bool canSplit = impactSpeed > kMinSplitSpeed
+                                    && spell->splitCooldown <= 0.0f
+                                    && spell->destruct.volume.isInitialized()
+                                    && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
+                    if (canSplit) {
+                        spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
+                    }
+                }
+                spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
+            }
+        }
+        else if(bodyB->mass<bodyA->mass)
+        {
+            SoLoud::handle h = g_SoundManager.playSound3D(
+                    SoundID::CollisionBreak,
+                    hitPos,
+                    glm::sqrt(impactSpeed)/100,  // volume
+                    1.0f   // pitch
+            );
+
+            std::mt19937 rng(std::random_device{}());
+            std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
+
+            uint64_t spellId = (uint64_t)(uintptr_t)bodyA->userData;
+            if (auto* spell = spellSystem->findSpellById(spellId)) {
+                float mass = spell->physicsBody ? spell->physicsBody->mass : 1.0f;
+
+                float craterStrength = glm::sqrt((impactSpeed * glm::pow(mass,1)*spell->physicsBody->radius)) / 30.0f;
+                float spellRadius = glm::max(spell->physicsBody->radius, 0.001f);
+
+                // Estimate removed voxels from crater strength
+                float removedVoxelEstimate = craterStrength * 40.0f;
+
+                /*glm::vec3 tint = spell->formationColor;
+                if (glm::length(tint) < 0.001f) {
+                    tint = glm::vec3(0.45f, 0.45f, 0.45f);
+                }*/
+                glm::vec3 tint = glm::vec3(0.45f, 0.45f, 0.45f);
+                glm::vec3 variance = glm::vec3(dist(rng));
+                tint+=(spell->formationColor/glm::vec3(10));
+                tint+=variance;
+
+                const float kMinSplitSpeed = 30.0f;
+                const size_t kMinSplitVoxels = 15   ;
+
+                if (auto* spell = spellSystem->findSpellById(spellId)) {
+                    bool canSplit = impactSpeed > kMinSplitSpeed
+                                    && spell->splitCooldown <= 0.0f
+                                    && spell->destruct.volume.isInitialized()
+                                    && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
+                    if (canSplit) {
+                        spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
+                    }
+                }
+                spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
+            }
+        }
     }
 
 void Game::updateDeltaTime() {
@@ -3406,6 +3505,7 @@ void Game::update() {
         chunkRenderer->updateLightSpatialHash();
         emissiveBillboardsDirty = true;
     }*/
+
     updateAdaptiveChunkBudget(deltaTime);
 
     if (frameCounter % 261 == 0) {
@@ -3848,7 +3948,8 @@ glm::vec3 Game::getCameraFront() const {
         return glm::normalize(cameraForward);
     }
 
-    bool Game::shouldKeepChunkResident(
+
+bool Game::shouldKeepChunkResident(
             int cx, int cy, int cz,
             const glm::vec3& cameraFront,
             float renderRadius) const
@@ -3880,60 +3981,67 @@ glm::vec3 Game::getCameraFront() const {
 ////----Rendering Code--------------------------------------------------------------------------------------------------------------------------
 
 //------General Rendering-Code------------------------------------------------------------------------------------------------------------------
-void Game::renderSkybox() {
-TRACY_CPU_ZONE("Game::renderSkybox");
-TRACY_GPU_ZONE("Skybox");
+    void Game::renderSkybox() {
+    TRACY_CPU_ZONE("Game::renderSkybox");
+    TRACY_GPU_ZONE("Skybox");
 
-// If not baked yet for some reason, bake now (safe fallback)
-if (!skyboxBaked) {
-    bakeNebulaCubemap(512);
-}
-if (!skyboxRuntimeShader)
-{
-    std::cout<<"No skybox shader found";
-    return;
-}
+    if (!skyboxBaked) {
+        bakeNebulaCubemap(512);
+        std::cout<<"Baked now\n";
+    }
+    if (!skyboxRuntimeShader)
+    {
+        std::cout<<"No skybox shader found\n";
+        return;
+    }
 
-GLint oldDepthFunc;
-glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
-GLboolean depthMask;
-glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+    GLint oldDepthFunc;
+    glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
+    GLboolean depthMask;
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
 
-glDepthFunc(GL_LEQUAL);
-glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
 
-skyboxRuntimeShader->use();
-skyboxRuntimeShader->setFloat("uBrightness",settings.brightness);
-skyboxRuntimeShader->setFloat("uGamma",settings.gamma);
-skyboxRuntimeShader->setFloat("time", (float)glfwGetTime());
+    skyboxRuntimeShader->use();
+    skyboxRuntimeShader->setFloat("uBrightness",settings.brightness);
+    skyboxRuntimeShader->setFloat("uGamma",settings.gamma);
+    skyboxRuntimeShader->setFloat("time", (float)glfwGetTime());
 
-float aspect = (float)windowWidth / (float)windowHeight;
-glm::mat4 projection;
-if(characterController)
-{
-    glm::vec3 velocity = characterController->getVelocity();
-    float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-    projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
-} else
-{
-    projection = glm::perspective(glm::radians(45.0f*settings.fov), aspect, nearPlane, farPlane);
-}
-glm::vec3 camUp = getCameraUp();
-glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
-skyboxRuntimeShader->setMatrix("projection", projection);
-skyboxRuntimeShader->setMatrix("view", view);
+    float aspect = (float)windowWidth / (float)windowHeight;
+    glm::mat4 projection;
+    if(characterController)
+    {
+        glm::vec3 velocity = characterController->getVelocity();
+        float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
+        projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+    } else
+    {
+        projection = glm::perspective(glm::radians(45.0f*settings.fov), aspect, nearPlane, farPlane);
+    }
+    glm::vec3 camUp = getCameraUp();
+    glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
+    skyboxRuntimeShader->setMatrix("projection", projection);
+    skyboxRuntimeShader->setMatrix("view", view);
 
-glActiveTexture(GL_TEXTURE0);
-glBindTexture(GL_TEXTURE_CUBE_MAP, nebulaCubemap);
-skyboxRuntimeShader->setInt("nebulaCube", 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, nebulaCubemap);
+    skyboxRuntimeShader->setInt("nebulaCube", 0);
 
-glBindVertexArray(skyboxVAO);
-glDrawArrays(GL_TRIANGLES, 0, 36);
-glBindVertexArray(0);
+    glBindVertexArray(skyboxVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
 
-glDepthFunc(oldDepthFunc);
-glDepthMask(depthMask);
-}
+    if (skyboxVAO == 0 || nebulaCubemap == 0) {
+        std::cerr << "Skybox resources are not initialized: VAO="
+        << skyboxVAO << ", cubemap=" << nebulaCubemap << '\n';
+        return;
+
+    }
+
+    glDepthFunc(oldDepthFunc);
+    glDepthMask(depthMask);
+    }
 
     void Game::renderChunks()
     {
@@ -3972,26 +4080,22 @@ glDepthMask(depthMask);
         // Generate meshes / rebuild emissive lights
         {
             TRACY_CPU_ZONE("renderChunks::PrepareMeshesAndLights");
+
             auto visibleChunks = chunkManager->getVisibleChunks(
                     pv,
                     cameraPos,
-                    getCameraFront(),
                     RenderingRange * CHUNK_SIZE * VOXEL_SIZE
             );
 
             for (const auto& info : visibleChunks) {
                 Chunk* chunk = info.chunk;
-                if (!shouldKeepChunkResident(info.coord.x,info.coord.y,info.coord.z, getCameraFront(), RenderingRange)) {
-                    continue;
-                }
-
-                if (!chunk||chunk->isCleared) continue;
+                if (!chunk || chunk->isCleared) continue;
 
                 if (!chunk->gpuCache.isValid ||
-                            chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
-                            chunk->meshDirty = true;
-                            chunkManager->markChunkDirty(info.coord);
-                            continue;
+                    chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
+                    chunk->meshDirty = true;
+                    chunkManager->markChunkDirty(info.coord);
+                    continue;
                 }
 
                 visibleSlots.push_back(chunk->gpuSlot);
@@ -5177,13 +5281,10 @@ glDepthMask(depthMask);
     }
 
     void Game::setupSkybox() {
-        // Create shader
         skyboxShader = std::make_unique<Shader>("shaders/skybox.vert", "shaders/skybox.frag");
 
-        // Create the same noise texture you already have
         createNoiseTexture();
 
-        // Setup cube vertices
         float skyboxVertices[] = {
                 // positions
                 -1.0f, 1.0f, -1.0f,
@@ -5232,14 +5333,12 @@ glDepthMask(depthMask);
         glGenVertexArrays(1, &skyboxVAO);
         glGenBuffers(1, &skyboxVBO);
 
-        // --- THIS PART WAS MISSING ---
         glBindVertexArray(skyboxVAO);
         glBindBuffer(GL_ARRAY_BUFFER, skyboxVBO);
         glBufferData(GL_ARRAY_BUFFER, sizeof(skyboxVertices), skyboxVertices, GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
         glBindVertexArray(0);
-        // --- END OF MISSING CODE ---
     }
 
     void Game::createNoiseTexture() {

@@ -46,7 +46,7 @@ namespace gl3 {
         void splitDestructibleObject(DestructibleObject &sourceDestructible, VoxelPhysicsBody &sourcePhysics,
                                      const glm::vec3 &hitPositionWorld, const glm::vec3 &hitForceWorld,
                                      float materialDensity,
-                                     float damageStrength, uint32_t maxSplinters = 6);
+                                     float damageStrength, uint32_t maxSplinters = 2);
         size_t countSolidCorners(const LocalVoxelVolume &volume);
 
 

@@ -375,6 +375,9 @@ namespace gl3 {
                      GL_DYNAMIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+        size_t size = MAX_CHUNKS_GPU * CHUNK_MAX_VERTS * sizeof(OutVertexStd430);
+        TracySecureAlloc(&globalChunkVertexBuffer, size);
+
         // Indirect command buffer
         glGenBuffers(1, &chunkIndirectBuffer);
 
@@ -392,6 +395,8 @@ namespace gl3 {
                      cmds.data(),
                      GL_DYNAMIC_DRAW);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+        //TracySecureAlloc(&chunkIndirectBuffer, cmds.size() * sizeof(DrawArraysIndirectCommand));
 
         // VAO setup
         glGenVertexArrays(1, &globalChunkVAO);
@@ -417,6 +422,8 @@ namespace gl3 {
 
     void ChunkRenderer::buildAndUploadChunkLightIndexBuffer(int camCX, int camCY, int camCZ, int renderRadius)
     {
+        //TracySecureFree(&ssboChunkLightIdx);
+
         static int lastUpdateFrame = -1;
         static int lastCamCX = camCX, lastCamCY = camCY, lastCamCZ = camCZ;
         static int lastRenderRadius = renderRadius;
@@ -480,6 +487,9 @@ namespace gl3 {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboChunkLightIdx);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, chunkIdx.size() * sizeof(ChunkLightIndexGpu), chunkIdx.data());
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+       // TracySecureAlloc(&ssboChunkLightIdx, chunkIdx.size() * sizeof(ChunkLightIndexGpu));
+
     }
 
     inline uint32_t ChunkRenderer::lightIndexFromPtr(const VoxelLight* ptr) const {

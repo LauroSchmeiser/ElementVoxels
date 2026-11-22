@@ -11,11 +11,11 @@ namespace gl3 {
 
     void MainMenuScene::onEnter(Game& game)
     {
-        // show cursor for menu usage
         glfwSetInputMode(game.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
         open = true;
         game.setupSkybox();
         game.bakeNebulaCubemap(512);
+
 
         loadTitleTexture(gl3::resolveAssetPath("textures/title.png").string());
 
@@ -37,14 +37,13 @@ namespace gl3 {
 
     void MainMenuScene::update(Game& game, float /*dt*/)
     {
-        // Typical: allow Alt+F4 / window close handled elsewhere.
-        // No simulation needed here.
+        // unused
     }
 
     void MainMenuScene::render(Game& game)
     {
         setWindowTitle(game);
-        // 1) Draw skybox as aesthetic background
+
         game.renderSkybox();
 
         // 2) Draw ImGui on top

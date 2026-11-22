@@ -420,9 +420,8 @@ namespace gl3 {
         //Background-Variables:
         GLuint skyboxVAO = 0;
         GLuint skyboxVBO = 0;
-        GLuint cubemapTexture = 0; // This replaces your noiseTexture for the background
+        GLuint cubemapTexture = 0;
 
-        // Skybox baking
         GLuint nebulaCubemap = 0;
         GLuint skyboxBakeFBO = 0;
         GLuint skyboxBakeRBO = 0;
@@ -759,11 +758,6 @@ namespace gl3 {
 
         std::vector<DrawArraysIndirectCommand> visibleDrawCmds;
         std::vector<uint32_t> visibleSlots;
-
-
-        void findNearbyVoxelsForVisualNew(const glm::vec3 &center, float radius, uint64_t targetMaterial,
-                                          std::vector<AnimatedVoxel> &results, float strength,
-                                          uint8_t &outDominantType);
 
         void setupSpellContext();
 

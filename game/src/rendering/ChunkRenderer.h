@@ -25,7 +25,6 @@ namespace gl3 {
 
         GLuint globalChunkVertexBuffer = 0;
 
-        size_t CHUNK_MAX_VERTS = 0;
         size_t vertLimit=6000;
 
         float lodStep;
@@ -86,7 +85,7 @@ namespace gl3 {
         void setupLightSSBOs();
 
         void setupFluidBatchBuffers(int maxChunksGpu);
-        void ChunkRenderer::generateFluidMesh(Chunk* chunk);
+        void generateFluidMesh(Chunk* chunk);
         size_t FLUID_CHUNK_MAX_VERTS=0;
         std::unique_ptr<Shader> fluidMarchingCubesShader;
         GLuint globalFluidVertexBuffer = 0;
@@ -102,6 +101,7 @@ namespace gl3 {
         void resolvePendingFluidVertexCounts();
         std::vector<Chunk*> pendingFluidCountChunks;
 
+        size_t CHUNK_MAX_VERTS = 0;
     };
 
 }

@@ -6,9 +6,6 @@
 
 namespace gl3 {
 
-// Minimal immediate-mode UI (no imgui): draw simple text buttons in the window title,
-// and use keyboard input to activate.
-// You can later swap render() to a real GUI.
     class MainMenuScene final : public IScene {
     public:
         void onEnter(Game& game) override;

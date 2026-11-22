@@ -2093,7 +2093,7 @@ namespace gl3 {
             fragmentPhysics.shapeExtents = glm::vec3(pieceRadius);
 
             const float spawnOffset =
-                    sourceRadius * 0.35f + pieceRadius * 1.25f;
+                    sourceRadius * 0.05f + pieceRadius * 1.05f;
 
             fragmentPhysics.position =
                     sourcePhysics.position + outwardDirection * spawnOffset;
@@ -2117,12 +2117,6 @@ namespace gl3 {
                             outwardDirection.y) * ejectionSpeed * 0.005f;
 
             fragmentPhysics.active = true;
-
-            std::cout << "fragment " << i
-                      << " verts=" << fragmentDestructible.mesh.vertexCount
-                      << " radius=" << fragmentPhysics.radius
-                      << " speed=" << glm::length(fragmentPhysics.velocity)
-                      << '\n';
 
             spawnDestructibleSpellFragment(
                     std::move(fragmentDestructible),

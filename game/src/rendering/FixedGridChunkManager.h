@@ -223,7 +223,7 @@ namespace gl3 {
 
                 if (!isStillRelevant(coord)) {
                     chunk->queuedForRebuild = false;
-                    continue; // drop — will get re-queued later if it becomes relevant again
+                    continue;
                 }
 
                 dirtyChunks[writeIdx++] = coord;
@@ -239,11 +239,11 @@ namespace gl3 {
         std::vector<VisibleChunkInfo> getVisibleChunks(
                 const glm::mat4& projectionView,
                 const glm::vec3& cameraPos,
-                const glm::vec3& cameraFront,
                 float maxDistanceWorld) const
         {
             std::vector<VisibleChunkInfo> out;
             const float maxDistSq = maxDistanceWorld * maxDistanceWorld;
+            const Frustum frustum = makeFrustum(projectionView);
 
             for (const auto& [coord, chunkPtr] : chunks) {
                 Chunk* chunk = chunkPtr.get();
@@ -256,12 +256,7 @@ namespace gl3 {
                 const float distSq = glm::dot(delta, delta);
                 if (distSq > maxDistSq) continue;
 
-                // Optional extra forward test for residency-like behavior
-                if (glm::dot(glm::normalize(delta), cameraFront) < -0.2f) {
-                    continue;
-                }
-
-                if (!isChunkVisible(coord, projectionView)) continue;
+                if (!isChunkVisible(coord, frustum)) continue;
 
                 out.push_back({coord, chunk});
             }
@@ -287,11 +282,10 @@ namespace gl3 {
         }
 
         inline glm::vec3 calculateNormalAt(Chunk* chunk, const glm::ivec3& pos) {
-            // Simple central differences normal calculation
             if (pos.x <= 0 || pos.x >= CHUNK_SIZE ||
                 pos.y <= 0 || pos.y >= CHUNK_SIZE ||
                 pos.z <= 0 || pos.z >= CHUNK_SIZE) {
-                return glm::vec3(0, 1, 0); // Fallback
+                return glm::vec3(0, 1, 0);
             }
 
             float dx = chunk->voxels(pos.x+1,pos.y,pos.z).density -
@@ -399,11 +393,13 @@ namespace gl3 {
                 return;
             }
 
+            const Frustum frustum = makeFrustum(projectionView);
+
             auto firstVisible = std::partition(
                     dirtyChunks.begin(),
                     dirtyChunks.end(),
                     [&](const ChunkCoord& coord) {
-                        return !isChunkVisible(coord, projectionView);
+                        return !isChunkVisible(coord, frustum);
                     }
             );
 
@@ -434,13 +430,10 @@ namespace gl3 {
                 return glm::dot(delta, delta);
             };
 
-            // Sort farthest-to-nearest because processing is done with pop_back().
             auto farthestFirst = [&](const ChunkCoord& a, const ChunkCoord& b) {
                 return distanceSqToCamera(a) > distanceSqToCamera(b);
             };
 
-            // Select only the nearest visible chunks. Off-screen entries before
-            // firstVisible are untouched.
             auto selectedBegin = dirtyChunks.end() - toProcess;
 
             if (toProcess < visibleDirtyCount) {
@@ -452,7 +445,6 @@ namespace gl3 {
                 );
             }
 
-            // MAX_CALC_PER_FRAME is small, so sorting only this suffix is cheap.
             std::sort(
                     selectedBegin,
                     dirtyChunks.end(),
@@ -487,7 +479,6 @@ namespace gl3 {
                 if (chunk->gpuSlot == INVALID_GPU_SLOT) {
                     const uint32_t slot = allocateGpuSlot(coord, cameraPos);
                     if (slot == INVALID_GPU_SLOT) {
-                        // keep it queued, try again later
                         continue;
                     }
                 }
@@ -499,71 +490,58 @@ namespace gl3 {
             }
         }
 
-        bool isChunkVisible(
-                const ChunkCoord& coord,
-                const glm::mat4& projectionView) const
+        struct Frustum {
+            glm::vec4 planes[6];
+            bool enabled[6];
+        };
+
+        static Frustum makeFrustum(const glm::mat4& projectionView)
         {
-            // Extract the six OpenGL clip-space frustum planes from PV.
-            // GLM matrices are column-major, so these expressions construct rows.
-            glm::vec4 planes[6] = {
-                    // left, right
-                    glm::vec4(
-                            projectionView[0][3] + projectionView[0][0],
-                            projectionView[1][3] + projectionView[1][0],
-                            projectionView[2][3] + projectionView[2][0],
-                            projectionView[3][3] + projectionView[3][0]
-                    ),
-                    glm::vec4(
-                            projectionView[0][3] - projectionView[0][0],
-                            projectionView[1][3] - projectionView[1][0],
-                            projectionView[2][3] - projectionView[2][0],
-                            projectionView[3][3] - projectionView[3][0]
-                    ),
+            const glm::vec4 row0(
+                    projectionView[0][0], projectionView[1][0],
+                    projectionView[2][0], projectionView[3][0]
+            );
+            const glm::vec4 row1(
+                    projectionView[0][1], projectionView[1][1],
+                    projectionView[2][1], projectionView[3][1]
+            );
+            const glm::vec4 row2(
+                    projectionView[0][2], projectionView[1][2],
+                    projectionView[2][2], projectionView[3][2]
+            );
+            const glm::vec4 row3(
+                    projectionView[0][3], projectionView[1][3],
+                    projectionView[2][3], projectionView[3][3]
+            );
 
-                    // bottom, top
-                    glm::vec4(
-                            projectionView[0][3] + projectionView[0][1],
-                            projectionView[1][3] + projectionView[1][1],
-                            projectionView[2][3] + projectionView[2][1],
-                            projectionView[3][3] + projectionView[3][1]
-                    ),
-                    glm::vec4(
-                            projectionView[0][3] - projectionView[0][1],
-                            projectionView[1][3] - projectionView[1][1],
-                            projectionView[2][3] - projectionView[2][1],
-                            projectionView[3][3] - projectionView[3][1]
-                    ),
-
-                    // near, far
-                    glm::vec4(
-                            projectionView[0][3] + projectionView[0][2],
-                            projectionView[1][3] + projectionView[1][2],
-                            projectionView[2][3] + projectionView[2][2],
-                            projectionView[3][3] + projectionView[3][2]
-                    ),
-                    glm::vec4(
-                            projectionView[0][3] - projectionView[0][2],
-                            projectionView[1][3] - projectionView[1][2],
-                            projectionView[2][3] - projectionView[2][2],
-                            projectionView[3][3] - projectionView[3][2]
-                    )
+            Frustum frustum{
+                    {row3 + row0, row3 - row0,
+                            row3 + row1, row3 - row1,
+                            row3 + row2, row3 - row2},
+                    {}
             };
 
+            for (int i = 0; i < 6; ++i) {
+                const float length = glm::length(glm::vec3(frustum.planes[i]));
+                frustum.enabled[i] = length > 0.00001f;
+
+                if (frustum.enabled[i]) {
+                    frustum.planes[i] /= length;
+                }
+            }
+
+            return frustum;
+        }
+
+        bool isChunkVisible(const ChunkCoord& coord, const Frustum& frustum) const
+        {
             const glm::vec3 minBounds = getChunkMin(coord);
             const glm::vec3 maxBounds = getChunkMax(coord);
 
-            for (glm::vec4& plane : planes) {
-                const glm::vec3 normal(plane.x, plane.y, plane.z);
-                const float normalLength = glm::length(normal);
+            for (int i = 0; i < 6; ++i) {
+                if (!frustum.enabled[i]) continue;
 
-                if (normalLength <= 0.00001f) {
-                    continue;
-                }
-
-                plane /= normalLength;
-
-                // Pick the AABB corner furthest in the plane normal direction.
-                // If even that corner is outside, the entire chunk is outside.
+                const glm::vec4& plane = frustum.planes[i];
                 const glm::vec3 positiveVertex(
                         plane.x >= 0.0f ? maxBounds.x : minBounds.x,
                         plane.y >= 0.0f ? maxBounds.y : minBounds.y,
@@ -576,6 +554,11 @@ namespace gl3 {
             }
 
             return true;
+        }
+
+        bool isChunkVisible(const ChunkCoord& coord, const glm::mat4& projectionView) const
+        {
+            return isChunkVisible(coord, makeFrustum(projectionView));
         }
 
         void markChunkDirty(const ChunkCoord& coord) {
