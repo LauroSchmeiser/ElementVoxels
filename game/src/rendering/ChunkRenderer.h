@@ -21,16 +21,32 @@ namespace gl3 {
         size_t voxelCount = DIM * DIM * DIM; //How many voxels can be in one Chunk
 
         GLuint ssboEdgeTable = 0, ssboTriTable = 0,
-                ssboCounter = 0, ssboTriangles = 0, particleSSBO = 0, fieldBitsSSBO = 0;
+                ssboCounter = 0;
 
         GLuint globalChunkVertexBuffer = 0;
 
         size_t vertLimit=6000;
 
+        struct VoxelUploadSlot {
+            GLuint buffer = 0;
+            GLsync fence = nullptr;
+        };
+
+        static constexpr size_t VOXEL_UPLOAD_RING_SIZE = 8;
+        std::array<VoxelUploadSlot, VOXEL_UPLOAD_RING_SIZE> voxelUploadRing{};
+        size_t nextVoxelUploadSlot = 0;
+
         float lodStep;
+        static constexpr uint32_t LOD_SNAPSHOT_COUNT = 64;
+        Chunk* lodSnapshotOwners[LOD_SNAPSHOT_COUNT]{};
+        uint32_t lodSnapshotSourceSlots[LOD_SNAPSHOT_COUNT]{};
+
+        void releaseLodSnapshot(Chunk* chunk);
+        bool captureLodSnapshot(Chunk* chunk);
 
         void setupSSBOsAndTables();
         bool tryResolveChunkVertexCount(Chunk* chunk);
+        VoxelUploadSlot* tryAcquireVoxelUploadSlot();
         void uploadVoxelChunk(const Chunk &chunk, const glm::vec3 *overrideColor);
         void resetAtomicCounter();
         void setComputeUniforms(const glm::vec3& chunkOrigin, Shader& computeShader);
@@ -44,12 +60,14 @@ namespace gl3 {
         int MAX_CHUNKS_GPU = 2500;
 
         void generateChunkMesh(Chunk* chunk, int lodStep = 1);
-        void requestChunkMesh(Chunk* chunk, int lod);
+        bool requestChunkMesh(Chunk* chunk, int lod);
+        void updateLodTransitions(float dt);
         static int lodToStep(int lod) { return 1 << lod; }
 
         void clearLightCaches();
 
         ChunkRenderer(FixedGridChunkManager* chunkMgr);
+        ~ChunkRenderer();
 
         void initialize();
 
@@ -102,6 +120,8 @@ namespace gl3 {
         std::vector<Chunk*> pendingFluidCountChunks;
 
         size_t CHUNK_MAX_VERTS = 0;
+
+        bool tryRebuildChunkMeshes(Chunk *chunk, int lod);
     };
 
 }

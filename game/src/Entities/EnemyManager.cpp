@@ -153,7 +153,8 @@ namespace gl3 {
                     moveSpeed *= 7.0f; // dash multiplier
                 }
 
-                e.inst.body->velocity = moveDir * moveSpeed;
+                e.inst.body->velocity = moveDir * moveSpeed + e.pullVelocity;
+                e.pullVelocity *= std::exp(-4.0f * glm::max(dt, 0.0f));
 
                 if (glm::length(moveDir) > 0.001f) {
                     glm::quat targetRot = rotateFromTo(glm::vec3(1,0,0), moveDir);

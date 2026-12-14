@@ -30,9 +30,14 @@ namespace gl3 {
         bool meshDirty = true;
         uint32_t gpuSlot = 0;
         bool queuedForRebuild = false;
+        float terrainFade = 1.0f;
 
         int currentLod = -1;
         int pendingLod = -1;
+
+        bool lodOnlyDirty = false;
+        uint32_t lodSnapshotSlot = UINT32_MAX;
+        float lodFade = 1.0f;
 
         struct BurnState {
             bool active = false;
@@ -125,6 +130,10 @@ namespace gl3 {
             meshDirty = true;
             lightingDirty = true;
             queuedForRebuild=false;
+
+            lodOnlyDirty = false;
+            lodSnapshotSlot = UINT32_MAX;
+            lodFade = 1.0f;
         }
 
         void updateTypeFlags() {

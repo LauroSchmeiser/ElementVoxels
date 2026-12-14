@@ -12,6 +12,7 @@
 #include "glm/glm.hpp"
 #include "iostream"
 #include <memory>
+#include <tracy/Tracy.hpp>
 
 namespace gl3 {
 
@@ -126,56 +127,52 @@ namespace gl3 {
             slotToChunkCoord[slot] = coord;
             activeSlots.insert(slot);
 
+            TracyPlot("GPU slots used", static_cast<int64_t>(activeSlots.size()));
+
             return slot;
         }
 
         bool evictFurthestChunk(const glm::vec3& cameraWorldPos) {
-            if (slotToChunkCoord.empty()) return false;
+            static int64_t evictions = 0, failed = 0;
 
-            uint32_t furthestSlot = INVALID_GPU_SLOT;
+            const ChunkCoord* best = nullptr;
             float maxDistSq = -1.0f;
 
             for (const auto& [slot, coord] : slotToChunkCoord) {
-                glm::vec3 chunkCenter = getChunkMin(coord) + glm::vec3(CHUNK_SIZE * VOXEL_SIZE * 0.5f);
-                glm::vec3 d = chunkCenter - cameraWorldPos;
+                Chunk* c = getChunk(coord);
+                if (!c || c->queuedForRebuild || c->meshDirty) continue; // not evictable
+
+                glm::vec3 center = getChunkMin(coord) + glm::vec3(CHUNK_SIZE * VOXEL_SIZE * 0.5f);
+                glm::vec3 d = center - cameraWorldPos;
                 float distSq = glm::dot(d, d);
-
-                if (distSq > maxDistSq) {
-                    maxDistSq = distSq;
-                    furthestSlot = slot;
-                }
+                if (distSq > maxDistSq) { maxDistSq = distSq; best = &coord; }
             }
 
-            if (furthestSlot != INVALID_GPU_SLOT) {
-                auto it = slotToChunkCoord.find(furthestSlot);
-                if (it != slotToChunkCoord.end()) {
-                    freeGpuSlot(it->second);
-                    return true;
-                }
-            }
-            return false;
+            bool ok = best && freeGpuSlot(*best);
+            TracyPlot("GPU evictions", ok ? ++evictions : evictions);
+            TracyPlot("GPU eviction failures", ok ? failed : ++failed);
+            return ok;
         }
 
         bool hasDirtyChunks() const { return !dirtyChunks.empty(); }
 
 
-        void freeGpuSlot(const ChunkCoord& coord) {
+        bool freeGpuSlot(const ChunkCoord& coord) {
             Chunk* chunk = getChunk(coord);
-            if (!chunk || chunk->gpuSlot == INVALID_GPU_SLOT) return;
-
-            if (chunk->queuedForRebuild || chunk->meshDirty) {
-                return;
-            }
+            if (!chunk || chunk->gpuSlot == INVALID_GPU_SLOT) return false;
+            if (chunk->queuedForRebuild || chunk->meshDirty) return false;
 
             uint32_t slot = chunk->gpuSlot;
-
             chunk->gpuCache.isValid = false;
             chunk->gpuCache.vertexCount = 0;
             chunk->gpuSlot = INVALID_GPU_SLOT;
+            chunk->lodSnapshotSlot = INVALID_GPU_SLOT;
 
             slotToChunkCoord.erase(slot);
             activeSlots.erase(slot);
             freeGpuSlots.push_back(slot);
+            TracyPlot("GPU slots used", static_cast<int64_t>(activeSlots.size()));
+            return true;
         }
 
 
@@ -479,11 +476,13 @@ namespace gl3 {
                 if (chunk->gpuSlot == INVALID_GPU_SLOT) {
                     const uint32_t slot = allocateGpuSlot(coord, cameraPos);
                     if (slot == INVALID_GPU_SLOT) {
-                        continue;
+                        break;
                     }
                 }
 
-                rebuildMeshFn(chunk);
+                if (!rebuildMeshFn(chunk)) {
+                    break;
+                }
 
                 chunk->queuedForRebuild = false;
                 dirtyChunks.pop_back();
@@ -561,12 +560,15 @@ namespace gl3 {
             return isChunkVisible(coord, makeFrustum(projectionView));
         }
 
-        void markChunkDirty(const ChunkCoord& coord) {
+        void markChunkDirty(const ChunkCoord& coord, bool lodOnly = false) {
             Chunk* chunk = getChunk(coord);
 
             if (!chunk || chunk->isCleared || !chunk->voxelData) {
                 return;
             }
+
+            if (!lodOnly) chunk->lodOnlyDirty = false;
+            else if (!chunk->meshDirty) chunk->lodOnlyDirty = true;
 
             chunk->meshDirty = true;
 

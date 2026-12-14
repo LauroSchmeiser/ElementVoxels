@@ -757,16 +757,16 @@ namespace gl3 {
 
 
         std::vector<DrawArraysIndirectCommand> visibleDrawCmds;
-        std::vector<uint32_t> visibleSlots;
+        std::vector<Chunk*> visibleSlots;
 
         void setupSpellContext();
 
         glm::vec3 getCameraUp() const;
 
-        glm::vec3 cameraForward;
-        glm::vec3 cameraUp;
+        glm::vec3 cameraForward{0.0f, 0.0f, -1.0f};
+        glm::vec3 cameraUp{0.0f, 1.0f, 0.0f};
+        glm::vec3 cameraRight{1.0f, 0.0f, 0.0f};
 
-        glm::vec3 cameraRight;
         const float cameraSensitivity = 0.075f;
 
         std::unique_ptr<Shader> speedLinesShader;
@@ -778,6 +778,11 @@ namespace gl3 {
         void initSpeedLinesShader();
 
         bool renderSpeedLines(GLuint inputTexture, GLuint destinationFBO);
+
+        void renderSpellHeatTrails();
+
+        std::unique_ptr<Shader> spellHeatTrailShader;
+        GLuint spellHeatTrailVAO = 0;
 
         WaveManager waveManager;
 

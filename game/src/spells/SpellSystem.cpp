@@ -254,7 +254,7 @@ namespace gl3 {
         SpellCastResult r;
         while (spellCastAsync->tryPopCompleted(r)) {
             if (!r.ok) {
-                std::cout << "[SpellAsync] failed: " << r.debugMsg << "\n";
+                //std::cout << "[SpellAsync] failed: " << r.debugMsg << "\n";
                 continue;
             }
 
@@ -1243,22 +1243,6 @@ namespace gl3 {
         removeFormationVoxels(spell);
     }
 
-    void SpellSystem::generateMeshAsync(Chunk *chunk) {
-        if (!chunk || !ctx.generateChunkMesh) return;
-
-        // Delegate to main thread dispatcher if available
-        if (ctx.mainThreadDispatcher) {
-            ctx.mainThreadDispatcher([this, chunk]() {
-                if (chunk && chunk->meshDirty && ctx.generateChunkMesh) {
-                    ctx.generateChunkMesh(chunk);
-                }
-            });
-        } else if (chunk->meshDirty && ctx.generateChunkMesh) {
-            // Fallback to direct call (will block)
-            ctx.generateChunkMesh(chunk);
-        }
-    }
-
     void SpellSystem::carveSdfInChunk(Chunk *chunk,
                                       const glm::vec3 &chunkOrigin,
                                       const WorldPlanet &formation,
@@ -1505,55 +1489,32 @@ namespace gl3 {
         }
     }
 
-    void SpellSystem::createSpellFormation(const glm::vec3 &center,
-                                           const FormationParams &formationParams,
-                                           float strength, uint64_t material,
-                                           const glm::vec3 &color, size_t collectedVoxels,
-                                           uint8_t dominantType) {
-        if (!ctx.chunks || !ctx.worldToChunk || !ctx.getChunkMin || !ctx.markChunkModified ||
-            !ctx.generateChunkMesh)
+    void SpellSystem::createSpellFormation(
+            const glm::vec3& center,
+            const FormationParams& formationParams,
+            float strength,
+            uint64_t material,
+            const glm::vec3& color,
+            size_t collectedVoxels,
+            uint8_t dominantType
+    ) {
+        if (!ctx.chunks || !ctx.worldToChunk || !ctx.getChunkMin ||
+            !ctx.markChunkModified) {
             return;
+        }
+
         TRACY_CPU_ZONE("CreateFormation");
 
         WorldPlanet newFormation;
         newFormation.worldPos = center;
         newFormation.color = color;
         newFormation.type = dominantType;
-
-        float effectiveRadius = formationParams.getBoundingRadius();
-        newFormation.radius = effectiveRadius;
-
-        float preloadRadius = effectiveRadius;
-        int minCX = ctx.worldToChunk(center.x - preloadRadius);
-        int maxCX = ctx.worldToChunk(center.x + preloadRadius);
-        int minCY = ctx.worldToChunk(center.y - preloadRadius);
-        int maxCY = ctx.worldToChunk(center.y + preloadRadius);
-        int minCZ = ctx.worldToChunk(center.z - preloadRadius);
-        int maxCZ = ctx.worldToChunk(center.z + preloadRadius);
+        newFormation.radius = formationParams.getBoundingRadius();
 
         FormationParams paramsCopy = formationParams;
         paramsCopy.center = center;
 
         carveFormationWithSDF(newFormation, material, paramsCopy);
-
-        int regenMinCX = ctx.worldToChunk(center.x - effectiveRadius);
-        int regenMaxCX = ctx.worldToChunk(center.x + effectiveRadius);
-        int regenMinCY = ctx.worldToChunk(center.y - effectiveRadius);
-        int regenMaxCY = ctx.worldToChunk(center.y + effectiveRadius);
-        int regenMinCZ = ctx.worldToChunk(center.z - effectiveRadius);
-        int regenMaxCZ = ctx.worldToChunk(center.z + effectiveRadius);
-
-        for (int cx = regenMinCX; cx <= regenMaxCX; ++cx) {
-            for (int cy = regenMinCY; cy <= regenMaxCY; ++cy) {
-                for (int cz = regenMinCZ; cz <= regenMaxCZ; ++cz) {
-                    ChunkCoord coord{cx, cy, cz};
-                    Chunk *chunk = ctx.chunks->getOrCreateChunk(coord);
-                    if (chunk && chunk->meshDirty && ctx.generateChunkMesh) {
-                        ctx.generateChunkMesh(chunk);
-                    }
-                }
-            }
-        }
     }
 
     void SpellSystem::initSpellDestructibleVolume(SpellEffect &spell) {

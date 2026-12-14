@@ -1478,4 +1478,12 @@ namespace gl3 {
 
         return glm::normalize(sum);
     }
+
+    void CharacterController::applyPullVelocity(const glm::vec3 &deltaVelocity) {
+        state.velocity += deltaVelocity;
+        state.isGrounded = false;
+        state.isSurfaceAdhered = false;
+        state.adhesionTimer = 0.0f;
+        state.coyoteTime = 0.0f;
+    }
 }

@@ -26,8 +26,6 @@ namespace gl3 {
         std::function<float(const glm::vec3&)> sampleDensityAtWorld;
         std::function<glm::vec3(const glm::vec3&)> sampleNormalAtWorld;
 
-        std::function<void(Chunk*)> generateChunkMesh;
-
         // Main thread dispatcher
         std::function<void(std::function<void()>)> mainThreadDispatcher;
     };

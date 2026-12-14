@@ -24,6 +24,7 @@ namespace gl3 {
         EnemyInstance inst;
         gl3::LocalVoxelVolume volume;
         std::vector<EnemyRenderPart> renderParts;
+        glm::vec3 pullVelocity{0.0f};
     };
 
     struct RayCastResult {

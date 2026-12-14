@@ -206,6 +206,13 @@ namespace gl3 {
 
     Game::~Game() {
         imguiLayer.shutdown();
+
+        spellHeatTrailShader.reset();
+
+        if (spellHeatTrailVAO) {
+            glDeleteVertexArrays(1, &spellHeatTrailVAO);
+        }
+
         if (impactNoiseTexId != 0) {
             glDeleteTextures(1, &impactNoiseTexId);
             impactNoiseTexId = 0;
@@ -484,7 +491,6 @@ namespace gl3 {
         ctx.markChunkModified = [this](const ChunkCoord& c){ markChunkModified(c); };
         ctx.sampleNormalAtWorld = [this](const glm::vec3& p){ return sampleNormalAtWorld(p); };
         ctx.sampleDensityAtWorld = [this](const glm::vec3& p){ return sampleDensityAtWorld(p); };
-        ctx.generateChunkMesh = [this](Chunk* ch){ chunkRenderer->generateChunkMesh(ch); };
         const uint64_t myEpoch = mainDispatcher.epoch();
         ctx.mainThreadDispatcher = [this, myEpoch](std::function<void()> task) {
             mainDispatcher.dispatch([this, myEpoch, task = std::move(task)]() mutable {
@@ -726,6 +732,7 @@ namespace gl3 {
         renderImpactEffects();
         renderEnemies();
         renderSpellPreview();
+        renderSpellHeatTrails();
 
         // 2) fluid pass - render to fluidFBO
         glBindFramebuffer(GL_FRAMEBUFFER, fluidFBO);
@@ -1015,6 +1022,40 @@ namespace gl3 {
     {
         // HUD + pause menu overlay
         imguiLayer.beginFrame();
+
+        {
+            static float displayedFps = 0.0f;
+            static double nextUpdate = 0.0;
+
+            const ImGuiIO& io = ImGui::GetIO();
+            const double now = ImGui::GetTime();
+
+            if (now >= nextUpdate && io.Framerate > 0.0f) {
+                displayedFps = io.Framerate;
+                nextUpdate = now + 0.25;
+            }
+
+            ImGui::SetNextWindowPos(
+                    ImVec2(io.DisplaySize.x - 12.0f, 12.0f),
+                    ImGuiCond_Always,
+                    ImVec2(1.0f, 0.0f)
+            );
+            ImGui::SetNextWindowBgAlpha(0.35f);
+
+            const ImGuiWindowFlags flags =
+                    ImGuiWindowFlags_NoDecoration |
+                    ImGuiWindowFlags_AlwaysAutoResize |
+                    ImGuiWindowFlags_NoMove |
+                    ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoFocusOnAppearing |
+                    ImGuiWindowFlags_NoNav |
+                    ImGuiWindowFlags_NoInputs;
+
+            if (ImGui::Begin("HUD_FPS", nullptr, flags)) {
+                ImGui::Text("%.0f FPS", displayedFps);
+            }
+            ImGui::End();
+        }
 
         // ----------------
         // (A) Health bar
@@ -2625,6 +2666,7 @@ namespace gl3 {
         actions.addAction("Teleport", {GLFW_KEY_1});
         actions.addAction("ConvertToFluid", {GLFW_KEY_2});
         actions.addAction("ExpandFluid", {GLFW_KEY_3});
+        actions.addAction("Pull", {GLFW_KEY_4});
 
         actions.addAction("CastWall", {GLFW_KEY_R});
         actions.addAction("AirReset", {GLFW_KEY_C});
@@ -3567,6 +3609,8 @@ void Game::update() {
 
         const glm::mat4 pv = projection * view;
 
+        chunkRenderer->updateLodTransitions(deltaTime);
+
         chunkManager->rebuildDirtyChunks(
                 [this](Chunk *chunk) {
                     float dist = glm::distance(
@@ -3579,10 +3623,7 @@ void Game::update() {
                     else if (dist > lodDistance2) lod = 2;
                     else if (dist > lodDistance1) lod = 1;
 
-                    chunkRenderer->requestChunkMesh(chunk, lod);
-                    if (chunk->hasFluid) {
-                        chunkRenderer->generateFluidMesh(chunk);
-                    }
+                    return chunkRenderer->tryRebuildChunkMeshes(chunk, lod);
                 },
                 cameraPos,
                 pv
@@ -3753,29 +3794,84 @@ void Game::update() {
         }
     }
 
-    if (actions["Pull"].wasJustReleased && skillTree.GetPage(3).skills[0].level > 0) {
-        RayCastResult hit = rayCastFromCamera(500.0f);
-        if (hit.hit) {
-            bool isBody = false;
-            uint64_t bodyID;
-            for (auto &body: voxelPhysics->getBodies()) {
-                glm::vec3 dir = hit.hitPosition - body->position;
-                float dist = glm::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-                if (dist <= 0.5f) {
-                    isBody = true;
-                    bodyID = body->id;
-                    break;
-                }
-            }
-            if (isBody) {
-                voxelPhysics->getBodyById(bodyID)->position += glm::normalize(
-                        characterController->getPosition() - voxelPhysics->getBodyById(bodyID)->position) *
-                                                               glm::vec3(3.0f);
-            } else {
-                characterController->setPosition(glm::normalize(characterController->getPosition() - hit.hitPosition));
+    if (actions["Pull"].wasJustReleased &&
+        skillTree.GetPage(3).skills[0].level > 0) {
+
+        const float maxDistance = 1500.0f;
+        const float step = VOXEL_SIZE * 0.25f;
+        const float pullSpeed = 80.0f * VOXEL_SIZE;
+        const glm::vec3 origin = cameraPos;
+        const glm::vec3 direction = getCameraFront();
+        const glm::vec3 playerPosition = characterController->getPosition();
+
+        bool hitWorld = false;
+        float worldDistance = maxDistance;
+        glm::vec3 worldHit(0.0f);
+
+        for (float distance = 0.0f; ; distance += step) {
+            const float sampleDistance = glm::min(distance, maxDistance);
+            const glm::vec3 sample = origin + direction * sampleDistance;
+
+            if (sampleDensityAtWorld(sample) > 0.0f) {
+                hitWorld = true;
+                worldDistance = sampleDistance;
+                worldHit = sample;
+                break;
             }
 
-            std::cout << "Pull Triggered\n";
+            if (sampleDistance >= maxDistance) break;
+        }
+
+        VoxelPhysicsBody* closestBody = nullptr;
+        float closestDistance = worldDistance;
+
+        for (const auto& candidate : voxelPhysics->getBodies()) {
+            VoxelPhysicsBody* body = candidate.get();
+            if (!body || !body->active || body->radius <= 0.0f) continue;
+
+            const glm::vec3 offset = origin - body->position;
+            const float b = glm::dot(offset, direction);
+            const float discriminant =
+                    b * b - glm::dot(offset, offset) + body->radius * body->radius;
+
+            if (discriminant < 0.0f) continue;
+
+            const float root = std::sqrt(discriminant);
+            float distance = -b - root;
+
+            if (distance < 0.0f) {
+                distance = -b + root;
+            }
+
+            if (distance >= 0.0f && distance < closestDistance) {
+                closestDistance = distance;
+                closestBody = body;
+            }
+        }
+
+        if (closestBody) {
+            const glm::vec3 toPlayer = playerPosition - closestBody->position;
+            const float distance = glm::length(toPlayer);
+
+            if (!closestBody->stuck && distance > 0.001f) {
+                const glm::vec3 boost = toPlayer / distance * pullSpeed;
+                EnemyRuntime* enemy = enemyManager
+                                      ? enemyManager->findByBodyId(closestBody->id)
+                                      : nullptr;
+
+                if (enemy) {
+                    enemy->pullVelocity += boost;
+                } else {
+                    closestBody->velocity += boost;
+                }
+            }
+        } else if (hitWorld) {
+            const glm::vec3 toSurface = worldHit - playerPosition;
+            const float distance = glm::length(toSurface);
+
+            if (distance > 0.001f) {
+                characterController->applyPullVelocity(toSurface / distance * pullSpeed);
+            }
         }
     }
 
@@ -3939,7 +4035,7 @@ burn01(1.0f,5.0f);
             else if (dist > lodDistance1) lod = 1;
 
             if (chunk->currentLod != lod) {
-                chunkManager->markChunkDirty(chunk->coord);
+                chunkManager->markChunkDirty(chunk->coord, true);
             }
         });
     }
@@ -4091,6 +4187,10 @@ bool Game::shouldKeepChunkResident(
                 Chunk* chunk = info.chunk;
                 if (!chunk || chunk->isCleared) continue;
 
+                if (chunk->meshDirty && !chunk->queuedForRebuild) {
+                    chunkManager->markChunkDirty(info.coord, chunk->lodOnlyDirty);
+                }
+
                 if (!chunk->gpuCache.isValid ||
                     chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
                     chunk->meshDirty = true;
@@ -4098,7 +4198,12 @@ bool Game::shouldKeepChunkResident(
                     continue;
                 }
 
-                visibleSlots.push_back(chunk->gpuSlot);
+                chunk->terrainFade = glm::clamp(
+                        chunk->terrainFade + glm::max(deltaTime, 0.0f) / 0.4f,
+                        0.0f,
+                        1.0f
+                );
+                visibleSlots.push_back(chunk);
 
                 if (chunk->hasFluid) {
                     visibleFluidSlots.push_back(chunk->gpuSlot);
@@ -4206,10 +4311,56 @@ bool Game::shouldKeepChunkResident(
             glBindVertexArray(chunkRenderer->globalChunkVAO);
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, chunkRenderer->chunkIndirectBuffer);
 
-            for (uint32_t slot : visibleSlots) {
-                const GLsizeiptr offset = (GLsizeiptr)slot * (GLsizeiptr)sizeof(DrawArraysIndirectCommand);
-                glDrawArraysIndirect(GL_TRIANGLES, (const void*)offset);
+            const GLuint program = voxelShader->getProgramID();
+            const GLint visibilityLocation = glGetUniformLocation(program, "uTerrainVisibility");
+            const GLint lodModeLocation = glGetUniformLocation(program, "uLodMode");
+            const GLint lodFadeLocation = glGetUniformLocation(program, "uLodFade");
+
+            voxelShader->setBool("uTerrainFadeEnabled", true);
+
+            glUniform1f(
+                    glGetUniformLocation(program, "uTerrainFadeStart"),
+                    farPlane - 5.0f * chunkDist
+            );
+            glUniform1f(
+                    glGetUniformLocation(program, "uTerrainFadeEnd"),
+                    farPlane - chunkDist
+            );
+
+            for (const Chunk* chunk : visibleSlots) {
+                glUniform1f(visibilityLocation, chunk->terrainFade);
+
+                const bool fading =
+                        !DebugMode1 &&
+                        chunk->lodSnapshotSlot != UINT32_MAX &&
+                        !(chunk->meshDirty && !chunk->lodOnlyDirty);
+
+                glUniform1f(lodFadeLocation, chunk->lodFade);
+
+                if (fading) {
+                    glUniform1i(lodModeLocation, 1);
+
+                    const GLsizeiptr oldOffset =
+                            static_cast<GLsizeiptr>(chunk->lodSnapshotSlot) *
+                            sizeof(DrawArraysIndirectCommand);
+
+                    glDrawArraysIndirect(
+                            GL_TRIANGLES,
+                            reinterpret_cast<const void*>(oldOffset)
+                    );
+                }
+
+                glUniform1i(lodModeLocation, fading ? 2 : 0);
+
+                const GLsizeiptr offset =
+                        static_cast<GLsizeiptr>(chunk->gpuSlot) *
+                        sizeof(DrawArraysIndirectCommand);
+
+                glDrawArraysIndirect(GL_TRIANGLES, reinterpret_cast<const void*>(offset));
             }
+
+            glUniform1i(lodModeLocation, 0);
+            voxelShader->setBool("uTerrainFadeEnabled", false);
 
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
             glBindVertexArray(0);
@@ -4441,7 +4592,13 @@ bool Game::shouldKeepChunkResident(
         frameTime += deltaTime;
         voxelShader->setFloat("uTime", frameTime);
 
-        // Render each physics-enabled formation
+        const GLint heatLocation =
+                glGetUniformLocation(voxelShader->getProgramID(), "uSpellHeat");
+        const GLint velocityLocation =
+                glGetUniformLocation(voxelShader->getProgramID(), "uSpellVelocityDir");
+        const GLint radiusLocation =
+                glGetUniformLocation(voxelShader->getProgramID(), "uSpellHeatRadius");
+
         for (const auto& spell : spellSystem->spells()) {
             if (!spell.isPhysicsEnabled || spell.physicsBodyId == 0) {
                 continue;
@@ -4486,10 +4643,27 @@ bool Game::shouldKeepChunkResident(
                 voxelShader->setInt("uBurnEnabled", 0);
             }
 
+            const float spellSpeed = glm::length(body->velocity);
+            const float heat = glm::smoothstep(
+                    20.0f * VOXEL_SIZE,
+                    160.0f * VOXEL_SIZE,
+                    spellSpeed
+            );
+
+            const glm::vec3 direction = spellSpeed > 0.0001f
+                                        ? body->velocity / spellSpeed
+                                        : glm::vec3(0.0f, 0.0f, 1.0f);
+
+            glUniform1f(heatLocation, heat);
+            glUniform3f(velocityLocation, direction.x, direction.y, direction.z);
+            glUniform1f(radiusLocation, glm::max(body->radius, VOXEL_SIZE));
+
             glBindVertexArray(mesh.vao);
             glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
             glBindVertexArray(0);
         }
+
+        glUniform1f(heatLocation, 0.0f);
     }
 
 
@@ -5989,6 +6163,125 @@ bool Game::shouldKeepChunkResident(
         glDepthMask(GL_TRUE);
 
         return true;
+    }
+
+    void Game::renderSpellHeatTrails()
+    {
+        if (!spellSystem || !voxelPhysics || spellSystem->spells().empty()) return;
+
+        if (!spellHeatTrailShader) {
+            spellHeatTrailShader = std::make_unique<Shader>(
+                    "shaders/spell_heat_trail.vert",
+                    "shaders/spell_heat_trail.frag"
+            );
+        }
+
+        if (!spellHeatTrailVAO) {
+            glGenVertexArrays(1, &spellHeatTrailVAO);
+        }
+
+        const float aspect = windowHeight > 0
+                             ? static_cast<float>(windowWidth) / static_cast<float>(windowHeight)
+                             : 1.0f;
+
+        const float cameraSpeed = glm::length(characterController->getVelocity());
+        const float fov = 45.0f *
+                          (1.0f + cameraSpeed / (characterController->settings.terminalVelocity / 4.0f)) *
+                          settings.fov;
+
+        const glm::mat4 projection =
+                glm::perspective(glm::radians(fov), aspect, nearPlane, farPlane);
+        const glm::mat4 view =
+                glm::lookAt(cameraPos, cameraPos + getCameraFront(), getCameraUp());
+
+        const GLboolean blendEnabled = glIsEnabled(GL_BLEND);
+        const GLboolean depthEnabled = glIsEnabled(GL_DEPTH_TEST);
+        const GLboolean cullEnabled = glIsEnabled(GL_CULL_FACE);
+
+        GLboolean depthMask;
+        GLint srcRgb, dstRgb, srcAlpha, dstAlpha;
+        GLint equationRgb, equationAlpha, oldVao, oldProgram;
+
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &srcRgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &dstRgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcAlpha);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &dstAlpha);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB, &equationRgb);
+        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &equationAlpha);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+
+        spellHeatTrailShader->use();
+        spellHeatTrailShader->setMatrix("uViewProjection", projection * view);
+        spellHeatTrailShader->setFloat("uTime", static_cast<float>(glfwGetTime()));
+        glBindVertexArray(spellHeatTrailVAO);
+
+        for (const auto& spell : spellSystem->spells()) {
+            if (!spell.isPhysicsEnabled || spell.physicsBodyId == 0) continue;
+
+            VoxelPhysicsBody* body = voxelPhysics->getBodyById(spell.physicsBodyId);
+            if (!body || !body->active || !body->renderMesh ||
+                !body->renderMesh->isValid || body->renderMesh->vertexCount <= 0) {
+                continue;
+            }
+
+            const float speed = glm::length(body->velocity);
+            const float heat = glm::smoothstep(
+                    20.0f * VOXEL_SIZE,
+                    160.0f * VOXEL_SIZE,
+                    speed
+            );
+
+            if (heat <= 0.0f || speed <= 0.0001f) continue;
+
+            const glm::vec3 direction = body->velocity / speed;
+            glm::vec3 side = glm::cross(direction, cameraPos - body->position);
+
+            if (glm::dot(side, side) < 1e-8f) {
+                const glm::vec3 axis = std::abs(direction.y) < 0.9f
+                                       ? glm::vec3(0.0f, 1.0f, 0.0f)
+                                       : glm::vec3(1.0f, 0.0f, 0.0f);
+
+                side = glm::cross(direction, axis);
+            }
+
+            side = glm::normalize(side);
+
+            const float radius = glm::clamp(
+                    body->radius,
+                    0.25f * VOXEL_SIZE,
+                    80.0f * VOXEL_SIZE
+            );
+
+            spellHeatTrailShader->setVec3(
+                    "uHead", body->position - direction * radius * 0.45f
+            );
+            spellHeatTrailShader->setVec3("uDirection", direction);
+            spellHeatTrailShader->setVec3("uSide", side);
+            spellHeatTrailShader->setFloat("uLength", radius * (1.5f + 4.0f * heat));
+            spellHeatTrailShader->setFloat("uWidth", radius * 1.4f);
+            spellHeatTrailShader->setFloat("uHeat", heat);
+
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+
+        glBindVertexArray(static_cast<GLuint>(oldVao));
+        glUseProgram(static_cast<GLuint>(oldProgram));
+        glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        glBlendEquationSeparate(equationRgb, equationAlpha);
+        glDepthMask(depthMask);
+
+        if (!blendEnabled) glDisable(GL_BLEND);
+        if (!depthEnabled) glDisable(GL_DEPTH_TEST);
+        if (cullEnabled) glEnable(GL_CULL_FACE);
     }
 
     void Game::createPhysicsMeshData(gl3::PhysicsMeshData& out,

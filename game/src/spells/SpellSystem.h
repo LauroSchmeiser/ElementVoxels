@@ -175,8 +175,6 @@ namespace gl3 {
 
         void processAsyncFormations();
         void processAsyncPhysics();
-        void generateMeshAsync(Chunk* chunk);
-
         void processAnimatedVoxelsForSpell(SpellEffect &s, float dt);
 
         void processSingleSpell(SpellEffect &s, float dt, float speedThreshold, float timeToBurn, float burnDuration);

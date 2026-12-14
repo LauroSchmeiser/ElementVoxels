@@ -219,6 +219,8 @@ namespace gl3 {
         glm::vec3 getCurrentContactNormal() const { return state.currentContactNormal; }
         void setCameraForward(const glm::vec3& forward) { state.cameraForward = forward; }
         void setCameraRight(const glm::vec3& right) { state.cameraRight = right; }
+
+        void applyPullVelocity(const glm::vec3& deltaVelocity);
     private:
         glm::vec3 CharacterController::sampleSmoothedSurfaceUp(const glm::vec3& worldPos) const;
         PlayerBodyCollisionCallback playerBodyCollisionCallback;

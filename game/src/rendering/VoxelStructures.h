@@ -30,12 +30,6 @@ namespace gl3 {
         uint32_t id;
     };
 
-    struct EmissiveBlob {
-        glm::vec3 sumPos;
-        int count = 0;
-        glm::vec3 sumColor;
-    };
-
     struct OutVertex {
         glm::vec4 pos;
         glm::vec4 normal;

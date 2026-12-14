@@ -56,14 +56,37 @@ endforeach()
 add_custom_target(copyAssets DEPENDS ${COPIED_FILES})
 add_dependencies(${EXE_FILE} copyAssets)
 
-install(
-        FILES
-        ${CMAKE_SOURCE_DIR}/vc_redist.x64.exe
-        DESTINATION .
-)
+if(WIN32 AND MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ".")
+    include(InstallRequiredSystemLibraries)
 
-include(InstallRequiredSystemLibraries)
-install(TARGETS ${EXE_FILE} RUNTIME DESTINATION .)
+    if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+        message(FATAL_ERROR "MSVC redistributable DLLs were not found")
+    endif()
+
+    set(game_runtime_dirs "$<TARGET_FILE_DIR:${EXE_FILE}>")
+
+    if(VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+        list(APPEND game_runtime_dirs
+                "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/$<$<CONFIG:Debug>:debug/>bin"
+        )
+    endif()
+
+    install(TARGETS ${EXE_FILE}
+            RUNTIME_DEPENDENCY_SET game_runtime
+            RUNTIME DESTINATION .
+    )
+
+    install(RUNTIME_DEPENDENCY_SET game_runtime
+            DESTINATION .
+            DIRECTORIES ${game_runtime_dirs}
+            PRE_EXCLUDE_REGEXES "api-ms-" "ext-ms-"
+            POST_EXCLUDE_REGEXES "[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\]"
+    )
+else()
+    install(TARGETS ${EXE_FILE} RUNTIME DESTINATION .)
+endif()
+
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/assets DESTINATION assets)
 
 set(CPACK_GENERATOR "ZIP")

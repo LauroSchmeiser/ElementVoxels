@@ -29,11 +29,25 @@ namespace gl3 {
     void ChunkRenderer::setupSSBOsAndTables() {
         // Prepare SSBOs and static tables
 
-        // 0: voxels SSBO
-        glGenBuffers(1, &ssboVoxels);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboVoxels);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, voxelCount * sizeof(CpuVoxelStd430), nullptr, GL_DYNAMIC_DRAW);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssboVoxels); // bind to 0
+        constexpr double bytesPerMiB = 1024.0 * 1024.0;
+        GLint64 voxelRingBytes = 0;
+
+        for (auto& slot : voxelUploadRing) {
+            glGenBuffers(1, &slot.buffer);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, slot.buffer);
+            glBufferData(GL_SHADER_STORAGE_BUFFER,
+                         voxelCount * sizeof(CpuVoxelStd430),
+                         nullptr,
+                         GL_DYNAMIC_DRAW);
+
+            GLint64 bufferBytes = 0;
+            glGetBufferParameteri64v(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE, &bufferBytes);
+            voxelRingBytes += bufferBytes;
+        }
+
+        TracyPlot("GPU buffer: voxel ring (MiB)", voxelRingBytes / bytesPerMiB);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        ssboVoxels = voxelUploadRing[0].buffer;
 
         // 1: edge table SSBO
         glGenBuffers(1, &ssboEdgeTable);
@@ -87,128 +101,247 @@ namespace gl3 {
         pendingCountChunks.resize(writeIdx);
     }
 
-    void ChunkRenderer::requestChunkMesh(Chunk* chunk, int lod)
+    void ChunkRenderer::releaseLodSnapshot(Chunk* chunk)
     {
-        if (!chunk) return;
-        if (chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
-            chunk->pendingLod = lod;
-            chunk->meshDirty = true;
-            return;
+        if (!chunk || chunk->lodSnapshotSlot == UINT32_MAX) return;
+
+        const uint32_t index =
+                chunk->lodSnapshotSlot - static_cast<uint32_t>(MAX_CHUNKS_GPU);
+
+        if (index < LOD_SNAPSHOT_COUNT && lodSnapshotOwners[index] == chunk) {
+            lodSnapshotOwners[index] = nullptr;
         }
 
-        int lodStep = lodToStep(lod);
-        chunk->pendingLod = lod;
-        generateChunkMesh(chunk, lodStep);
+        chunk->lodSnapshotSlot = UINT32_MAX;
+        chunk->lodFade = 1.0f;
     }
 
-    void ChunkRenderer::generateChunkMesh(Chunk* chunk, int lodStep)
+    void ChunkRenderer::updateLodTransitions(float dt)
     {
-        TRACY_CPU_ZONE("ChunkRenderer::generateChunkMesh");
-        TRACY_GPU_ZONE("generateChunks");
-        if (ssboVoxels == 0 || ssboCounter == 0 || chunkIndirectBuffer == 0 || globalChunkVertexBuffer == 0) {
-            std::cout << "ChunkRenderer not initialized properly\n";
-            return;
+        for (uint32_t i = 0; i < LOD_SNAPSHOT_COUNT; ++i) {
+            Chunk* chunk = lodSnapshotOwners[i];
+            if (!chunk) continue;
+
+            if (chunk->isCleared || !chunk->voxelData || !chunk->gpuCache.isValid ||
+                chunk->gpuSlot != lodSnapshotSourceSlots[i] ||
+                chunk->lodSnapshotSlot != static_cast<uint32_t>(MAX_CHUNKS_GPU) + i) {
+                lodSnapshotOwners[i] = nullptr;
+                continue;
+            }
+
+            if (chunk->meshDirty && !chunk->lodOnlyDirty) {
+                releaseLodSnapshot(chunk);
+                continue;
+            }
+
+            chunk->lodFade = glm::min(
+                    1.0f,
+                    chunk->lodFade + glm::max(dt, 0.0f) / 0.4f
+            );
+
+            if (chunk->lodFade >= 1.0f) {
+                releaseLodSnapshot(chunk);
+            }
         }
+    }
 
-        if (!chunk || !chunk->voxelData || chunk->isCleared) {
-            return;
-        }
-        if (chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT ||
-            chunk->gpuSlot >= static_cast<uint32_t>(MAX_CHUNKS_GPU)) {
-            chunk->meshDirty = true;
-            chunk->queuedForRebuild = false;
-            return;
-        }
+    bool ChunkRenderer::captureLodSnapshot(Chunk* chunk)
+    {
+        updateLodTransitions(0.0f);
 
-        if (lodStep < 1) lodStep = 1;
+        uint32_t index = 0;
+        while (index < LOD_SNAPSHOT_COUNT && lodSnapshotOwners[index]) ++index;
+        if (index == LOD_SNAPSHOT_COUNT) return false;
 
-        if (chunk->isCleared) {
-            DrawArraysIndirectCommand cmd{};
-            cmd.count = 0;
-            chunk->gpuCache.vertexCount = 0;
-            cmd.instanceCount = 1;
-            cmd.first = chunk->gpuSlot * (uint32_t)CHUNK_MAX_VERTS;
-            cmd.baseInstance = chunk->gpuSlot;
+        const uint32_t slot = static_cast<uint32_t>(MAX_CHUNKS_GPU) + index;
+        const GLsizeiptr vertexBytes =
+                static_cast<GLsizeiptr>(CHUNK_MAX_VERTS * sizeof(OutVertexStd430));
 
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, chunkIndirectBuffer);
-            glBufferSubData(GL_DRAW_INDIRECT_BUFFER,
-                            chunk->gpuSlot * sizeof(DrawArraysIndirectCommand),
-                            sizeof(DrawArraysIndirectCommand),
-                            &cmd);
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        const GLintptr sourceVertex = static_cast<GLintptr>(chunk->gpuSlot) * vertexBytes;
+        const GLintptr targetVertex = static_cast<GLintptr>(slot) * vertexBytes;
+        const GLintptr sourceCommand =
+                static_cast<GLintptr>(chunk->gpuSlot) * sizeof(DrawArraysIndirectCommand);
+        const GLintptr targetCommand =
+                static_cast<GLintptr>(slot) * sizeof(DrawArraysIndirectCommand);
 
-            chunk->gpuCache.isValid = true;
-            chunk->meshDirty = false;
-            return;
-        }
+        DrawArraysIndirectCommand command{};
+        command.instanceCount = 1;
+        command.first = slot * static_cast<uint32_t>(CHUNK_MAX_VERTS);
+        command.baseInstance = chunk->gpuSlot;
 
-        glm::vec3 chunkOrigin(
-                chunk->coord.x * CHUNK_SIZE * gl3::VOXEL_SIZE,
-                chunk->coord.y * CHUNK_SIZE * gl3::VOXEL_SIZE,
-                chunk->coord.z * CHUNK_SIZE * gl3::VOXEL_SIZE
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+        glBindBuffer(GL_COPY_READ_BUFFER, globalChunkVertexBuffer);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, globalChunkVertexBuffer);
+        glCopyBufferSubData(
+                GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
+                sourceVertex, targetVertex, vertexBytes
         );
 
-        marchingCubesShader->use();
+        glBindBuffer(GL_COPY_READ_BUFFER, chunkIndirectBuffer);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, chunkIndirectBuffer);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, targetCommand, sizeof(command), &command);
+        glCopyBufferSubData(
+                GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
+                sourceCommand, targetCommand, sizeof(command.count)
+        );
 
-        uploadVoxelChunk(*chunk, nullptr);
-
-        resetAtomicCounter();
-        setComputeUniforms(chunkOrigin, *marchingCubesShader);
-
-        marchingCubesShader->setUInt("uChunkSlot", chunk->gpuSlot);
-        marchingCubesShader->setUInt("uChunkMaxVerts", (uint32_t)CHUNK_MAX_VERTS);
-        marchingCubesShader->setInt("uLodStep", lodStep);
-        marchingCubesShader->setFloat("uNormalH", 0.5f * (float)lodStep);
-
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssboVoxels);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssboEdgeTable);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssboTriTable);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssboCounter);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, globalChunkVertexBuffer);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, chunkIndirectBuffer);
-
-        int cellsPerAxis = ((DIM - 1) + (lodStep - 1)) / lodStep;
-        if (cellsPerAxis < 1) cellsPerAxis = 1;
-        int groups = (cellsPerAxis + 7) / 8;
-
-        glDispatchCompute(groups, groups, groups);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
-                        GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
-                        GL_COMMAND_BARRIER_BIT);
-
-        finalizeIndirectShader->use();
-        finalizeIndirectShader->setUInt("uChunkSlot", chunk->gpuSlot);
-        finalizeIndirectShader->setUInt("uChunkMaxVerts", (uint32_t)CHUNK_MAX_VERTS);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssboCounter);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, chunkIndirectBuffer);
-        glDispatchCompute(1, 1, 1);
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
-
-        // --- Async vertex count readback (CPU-side, non-blocking) ---
-        ensureCounterReadbackBuffer(chunk);
-
-        glBindBuffer(GL_COPY_READ_BUFFER, ssboCounter);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, chunk->gpuCache.counterReadbackBuffer);
-        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(uint32_t));
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 
-        if (chunk->gpuCache.counterFence != 0) {
-            glDeleteSync(chunk->gpuCache.counterFence);
-            chunk->gpuCache.counterFence = 0;
-        }
-        chunk->gpuCache.counterFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-
-        if (!chunk->gpuCache.hasPendingCount) {
-            chunk->gpuCache.hasPendingCount = true;
-            pendingCountChunks.push_back(chunk);
-        }
-
-        chunk->gpuCache.isValid = true;
-        chunk->meshDirty = false;
-        chunk->currentLod = (lodStep == 1) ? 0 : (int)std::log2((double)lodStep);
-        chunk->pendingLod = -1;
+        lodSnapshotOwners[index] = chunk;
+        lodSnapshotSourceSlots[index] = chunk->gpuSlot;
+        chunk->lodSnapshotSlot = slot;
+        chunk->lodFade = 0.0f;
+        return true;
     }
+
+    bool ChunkRenderer::requestChunkMesh(Chunk* chunk, int lod)
+    {
+        if (!chunk || !chunk->voxelData || chunk->isCleared ||
+            chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT ||
+            chunk->gpuSlot >= static_cast<uint32_t>(MAX_CHUNKS_GPU)) {
+            throw std::runtime_error("Invalid chunk passed to mesh rebuild");
+        }
+
+        if (!ssboVoxels || !ssboCounter || !chunkIndirectBuffer ||
+            !globalChunkVertexBuffer) {
+            throw std::runtime_error("Chunk renderer is not initialized");
+        }
+
+        if (chunk->lodOnlyDirty && chunk->gpuCache.isValid) {
+            if (chunk->currentLod == lod) {
+                chunk->meshDirty = false;
+                chunk->lodOnlyDirty = false;
+                return true;
+            }
+
+            if (chunk->lodSnapshotSlot != UINT32_MAX ||
+                !captureLodSnapshot(chunk)) {
+                return false;
+            }
+        } else {
+            releaseLodSnapshot(chunk);
+        }
+
+        chunk->pendingLod = lod;
+        generateChunkMesh(chunk, lodToStep(lod));
+        chunk->lodOnlyDirty = false;
+        return true;
+    }
+
+        void ChunkRenderer::generateChunkMesh(Chunk* chunk, int lodStep)
+        {
+            TRACY_CPU_ZONE("ChunkRenderer::generateChunkMesh");
+            TRACY_GPU_ZONE("generateChunks");
+            if (ssboVoxels == 0 || ssboCounter == 0 || chunkIndirectBuffer == 0 || globalChunkVertexBuffer == 0) {
+                std::cout << "ChunkRenderer not initialized properly\n";
+                return;
+            }
+
+            if (!chunk || !chunk->voxelData || chunk->isCleared) {
+                return;
+            }
+            if (chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT ||
+                chunk->gpuSlot >= static_cast<uint32_t>(MAX_CHUNKS_GPU)) {
+                chunk->meshDirty = true;
+                chunk->queuedForRebuild = false;
+                return;
+            }
+
+            if (lodStep < 1) lodStep = 1;
+
+            if (chunk->isCleared) {
+                DrawArraysIndirectCommand cmd{};
+                cmd.count = 0;
+                chunk->gpuCache.vertexCount = 0;
+                cmd.instanceCount = 1;
+                cmd.first = chunk->gpuSlot * (uint32_t)CHUNK_MAX_VERTS;
+                cmd.baseInstance = chunk->gpuSlot;
+
+                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, chunkIndirectBuffer);
+                glBufferSubData(GL_DRAW_INDIRECT_BUFFER,
+                                chunk->gpuSlot * sizeof(DrawArraysIndirectCommand),
+                                sizeof(DrawArraysIndirectCommand),
+                                &cmd);
+                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+                chunk->gpuCache.isValid = true;
+                chunk->meshDirty = false;
+                return;
+            }
+
+            glm::vec3 chunkOrigin(
+                    chunk->coord.x * CHUNK_SIZE * gl3::VOXEL_SIZE,
+                    chunk->coord.y * CHUNK_SIZE * gl3::VOXEL_SIZE,
+                    chunk->coord.z * CHUNK_SIZE * gl3::VOXEL_SIZE
+            );
+
+            marchingCubesShader->use();
+
+            //uploadVoxelChunk(*chunk, nullptr);
+
+            resetAtomicCounter();
+            setComputeUniforms(chunkOrigin, *marchingCubesShader);
+
+            marchingCubesShader->setUInt("uChunkSlot", chunk->gpuSlot);
+            marchingCubesShader->setUInt("uChunkMaxVerts", (uint32_t)CHUNK_MAX_VERTS);
+            marchingCubesShader->setInt("uLodStep", lodStep);
+            marchingCubesShader->setFloat("uNormalH", 0.5f * (float)lodStep);
+
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssboVoxels);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssboEdgeTable);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssboTriTable);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssboCounter);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, globalChunkVertexBuffer);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, chunkIndirectBuffer);
+
+            int cellsPerAxis = ((DIM - 1) + (lodStep - 1)) / lodStep;
+            if (cellsPerAxis < 1) cellsPerAxis = 1;
+            int groups = (cellsPerAxis + 7) / 8;
+
+            glDispatchCompute(groups, groups, groups);
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
+                            GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
+                            GL_COMMAND_BARRIER_BIT);
+
+            finalizeIndirectShader->use();
+            finalizeIndirectShader->setUInt("uChunkSlot", chunk->gpuSlot);
+            finalizeIndirectShader->setUInt("uChunkMaxVerts", (uint32_t)CHUNK_MAX_VERTS);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssboCounter);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, chunkIndirectBuffer);
+            glDispatchCompute(1, 1, 1);
+            glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+            // --- Async vertex count readback (CPU-side, non-blocking) ---
+            ensureCounterReadbackBuffer(chunk);
+
+            glBindBuffer(GL_COPY_READ_BUFFER, ssboCounter);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, chunk->gpuCache.counterReadbackBuffer);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(uint32_t));
+            glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+
+            if (chunk->gpuCache.counterFence != 0) {
+                glDeleteSync(chunk->gpuCache.counterFence);
+                chunk->gpuCache.counterFence = 0;
+            }
+            chunk->gpuCache.counterFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+            if (!chunk->gpuCache.hasPendingCount) {
+                chunk->gpuCache.hasPendingCount = true;
+                pendingCountChunks.push_back(chunk);
+            }
+
+            if (!chunk->gpuCache.isValid) {
+                chunk->terrainFade = 0.0f;
+            }
+
+            chunk->gpuCache.isValid = true;
+            chunk->meshDirty = false;
+            chunk->currentLod = (lodStep == 1) ? 0 : (int)std::log2((double)lodStep);
+            chunk->pendingLod = -1;
+        }
 
     void ChunkRenderer::ensureCounterReadbackBuffer(Chunk* chunk)
     {
@@ -244,101 +377,207 @@ namespace gl3 {
         return true;
     }
 
+    ChunkRenderer::VoxelUploadSlot* ChunkRenderer::tryAcquireVoxelUploadSlot()
+    {
+        for (size_t i = 0; i < voxelUploadRing.size(); ++i) {
+            const size_t index = (nextVoxelUploadSlot + i) % voxelUploadRing.size();
+            auto& slot = voxelUploadRing[index];
+
+            if (slot.fence) {
+                const GLenum result = glClientWaitSync(
+                        slot.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0
+                );
+
+                if (result == GL_TIMEOUT_EXPIRED) {
+                    continue;
+                }
+
+                if (result == GL_WAIT_FAILED) {
+                    throw std::runtime_error("Failed to wait for voxel upload fence");
+                }
+
+                glDeleteSync(slot.fence);
+                slot.fence = nullptr;
+            }
+
+            nextVoxelUploadSlot = (index + 1) % voxelUploadRing.size();
+            return &slot;
+        }
+
+        return nullptr;
+    }
+
+    bool ChunkRenderer::tryRebuildChunkMeshes(Chunk* chunk, int lod)
+    {
+        if (!chunk || !chunk->voxelData || chunk->isCleared ||
+            chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT ||
+            chunk->gpuSlot >= static_cast<uint32_t>(MAX_CHUNKS_GPU)) {
+            throw std::runtime_error("Invalid chunk passed to mesh rebuild");
+        }
+
+        if (!chunkManager || !ssboCounter || !chunkIndirectBuffer ||
+            !globalChunkVertexBuffer || !marchingCubesShader ||
+            !finalizeIndirectShader ||
+            (chunk->hasFluid &&
+             (!globalFluidVertexBuffer || !fluidIndirectBuffer ||
+              !fluidMarchingCubesShader))) {
+            throw std::runtime_error("Chunk renderer is not initialized");
+        }
+
+        if (chunk->lodOnlyDirty && chunk->gpuCache.isValid &&
+            chunk->currentLod == lod) {
+            chunk->meshDirty = false;
+            chunk->lodOnlyDirty = false;
+            return true;
+        }
+
+        VoxelUploadSlot* slot = tryAcquireVoxelUploadSlot();
+        if (!slot) return false;
+
+        ssboVoxels = slot->buffer;
+        if (!ssboVoxels) {
+            throw std::runtime_error("Invalid voxel upload buffer");
+        }
+
+        uploadVoxelChunk(*chunk, nullptr);
+
+        try {
+            if (!requestChunkMesh(chunk, lod)) {
+                return false;
+            }
+
+            if (chunk->hasFluid) {
+                generateFluidMesh(chunk);
+            }
+        } catch (...) {
+            slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (!slot->fence) glFinish();
+            throw;
+        }
+
+        slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!slot->fence) {
+            glFinish();
+            throw std::runtime_error("Failed to create voxel upload fence");
+        }
+
+        return true;
+    }
 
     void ChunkRenderer::uploadVoxelChunk(const Chunk &chunk, const glm::vec3 *overrideColor) {
         TRACY_CPU_ZONE("ChunkRenderer::UploadChunk");
         TRACY_GPU_ZONE("UploadChunk");
+
         if (!chunkManager) {
             std::cout << "chunkManager is null in ChunkRenderer\n";
             return;
         }
-        const int localDIM = DIM; // Should be CHUNK_SIZE + 2 for padding
+
+        // Temporary diagnostic: compare captures with this false and true.
+        constexpr bool testGpuFinish = false;
+
+        // Compare the increase between Tracy frame marks to count uploads per frame.
+        static std::atomic<int64_t> totalUploads{0};
+        TracyPlot("Chunk uploads (cumulative)",
+                  totalUploads.fetch_add(1, std::memory_order_relaxed) + 1);
+
+        const int localDIM = DIM;
         const size_t total = size_t(localDIM) * localDIM * localDIM;
         std::vector<CpuVoxelStd430> voxels;
-        voxels.resize(total);
 
-        for (int x = -1; x <= CHUNK_SIZE; ++x) {
-            for (int y = -1; y <= CHUNK_SIZE; ++y) {
-                for (int z = -1; z <= CHUNK_SIZE; ++z) {
-                    int idxX = x + 1;
-                    int idxY = y + 1;
-                    int idxZ = z + 1;
-                    int idx = idxX + idxY * localDIM + idxZ * localDIM * localDIM;
+        {
+            TRACY_CPU_ZONE("Chunk upload: allocate");
+            voxels.resize(total);
+        }
 
-                    const Voxel *srcVoxel = nullptr;
+        {
+            TRACY_CPU_ZONE("Chunk upload: fill");
 
-                    // Check if we need to sample from neighbor
-                    if (x == -1 || x == CHUNK_SIZE ||
-                        y == -1 || y == CHUNK_SIZE ||
-                        z == -1 || z == CHUNK_SIZE) {
+            for (int x = -1; x <= CHUNK_SIZE; ++x) {
+                for (int y = -1; y <= CHUNK_SIZE; ++y) {
+                    for (int z = -1; z <= CHUNK_SIZE; ++z) {
+                        int idxX = x + 1;
+                        int idxY = y + 1;
+                        int idxZ = z + 1;
+                        int idx = idxX + idxY * localDIM + idxZ * localDIM * localDIM;
 
-                        // Get neighbor chunk
-                        ChunkCoord neighborCoord = chunk.coord;
-                        int localX = x;
-                        int localY = y;
-                        int localZ = z;
+                        const Voxel *srcVoxel = nullptr;
 
-                        // Adjust for each axis
-                        if (x == -1) {
-                            neighborCoord.x -= 1;
-                            localX = CHUNK_SIZE - 1;
-                        } else if (x == CHUNK_SIZE) {
-                            neighborCoord.x += 1;
-                            localX = 0;
+                        if (x == -1 || x == CHUNK_SIZE ||
+                            y == -1 || y == CHUNK_SIZE ||
+                            z == -1 || z == CHUNK_SIZE) {
+
+                            ChunkCoord neighborCoord = chunk.coord;
+                            int localX = x;
+                            int localY = y;
+                            int localZ = z;
+
+                            if (x == -1) {
+                                neighborCoord.x -= 1;
+                                localX = CHUNK_SIZE - 1;
+                            } else if (x == CHUNK_SIZE) {
+                                neighborCoord.x += 1;
+                                localX = 0;
+                            }
+
+                            if (y == -1) {
+                                neighborCoord.y -= 1;
+                                localY = CHUNK_SIZE - 1;
+                            } else if (y == CHUNK_SIZE) {
+                                neighborCoord.y += 1;
+                                localY = 0;
+                            }
+
+                            if (z == -1) {
+                                neighborCoord.z -= 1;
+                                localZ = CHUNK_SIZE - 1;
+                            } else if (z == CHUNK_SIZE) {
+                                neighborCoord.z += 1;
+                                localZ = 0;
+                            }
+
+                            Chunk *neighbor = chunkManager->getChunk(neighborCoord);
+                            if (neighbor && neighbor->voxelData &&
+                                localX >= 0 && localX <= CHUNK_SIZE &&
+                                localY >= 0 && localY <= CHUNK_SIZE &&
+                                localZ >= 0 && localZ <= CHUNK_SIZE) {
+                                srcVoxel = &neighbor->voxels(localX, localY, localZ);
+                            }
                         }
 
-                        if (y == -1) {
-                            neighborCoord.y -= 1;
-                            localY = CHUNK_SIZE - 1;
-                        } else if (y == CHUNK_SIZE) {
-                            neighborCoord.y += 1;
-                            localY = 0;
+                        if (!srcVoxel) {
+                            int clampX = glm::clamp(x, 0, CHUNK_SIZE);
+                            int clampY = glm::clamp(y, 0, CHUNK_SIZE);
+                            int clampZ = glm::clamp(z, 0, CHUNK_SIZE);
+                            srcVoxel = &chunk.voxels(clampX, clampY, clampZ);
                         }
 
-                        if (z == -1) {
-                            neighborCoord.z -= 1;
-                            localZ = CHUNK_SIZE - 1;
-                        } else if (z == CHUNK_SIZE) {
-                            neighborCoord.z += 1;
-                            localZ = 0;
-                        }
+                        voxels[idx].density = srcVoxel->density;
+                        voxels[idx].fluidDensity = srcVoxel->fluidDensity;
+                        glm::vec3 col = overrideColor ? *overrideColor : srcVoxel->color;
 
-                        Chunk *neighbor = chunkManager->getChunk(neighborCoord);
-                        if (neighbor && neighbor->voxelData &&
-                            localX >= 0 && localX <= CHUNK_SIZE &&
-                            localY >= 0 && localY <= CHUNK_SIZE &&
-                            localZ >= 0 && localZ <= CHUNK_SIZE) {
-                            srcVoxel = &neighbor->voxels(localX,localY,localZ);
-                        }
+                        voxels[idx].color[0] = col.r;
+                        voxels[idx].color[1] = col.g;
+                        voxels[idx].color[2] = col.b;
+                        voxels[idx].color[3] = 1.0f;
+                        voxels[idx].type = srcVoxel->type;
+                        voxels[idx].material = srcVoxel->material;
                     }
-
-                    // If no neighbor data, use current chunk or default
-                    if (!srcVoxel) {
-                        // Clamp to valid range for current chunk
-                        int clampX = glm::clamp(x, 0, CHUNK_SIZE);
-                        int clampY = glm::clamp(y, 0, CHUNK_SIZE);
-                        int clampZ = glm::clamp(z, 0, CHUNK_SIZE);
-                        srcVoxel = &chunk.voxels(clampX,clampY,clampZ);
-                    }
-
-                    // Copy data
-                    voxels[idx].density = srcVoxel->density;
-                    voxels[idx].fluidDensity = srcVoxel->fluidDensity;
-                    glm::vec3 col = overrideColor ? *overrideColor : srcVoxel->color;
-
-                    voxels[idx].color[0] = col.r;
-                    voxels[idx].color[1] = col.g;
-                    voxels[idx].color[2] = col.b;
-                    voxels[idx].color[3] = 1.0f;
-                    voxels[idx].type = srcVoxel->type;
-                    voxels[idx].material=srcVoxel->material;
                 }
             }
         }
 
-        // Upload to SSBO
+        if (testGpuFinish) {
+            TRACY_CPU_ZONE("Chunk upload: glFinish");
+            glFinish();
+        }
+
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboVoxels);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, voxels.size() * sizeof(CpuVoxelStd430), voxels.data());
+        {
+            TRACY_CPU_ZONE("Chunk upload: glBufferSubData");
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                            voxels.size() * sizeof(CpuVoxelStd430), voxels.data());
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
 
@@ -369,20 +608,23 @@ namespace gl3 {
         // Global vertex buffer
         glGenBuffers(1, &globalChunkVertexBuffer);
         glBindBuffer(GL_ARRAY_BUFFER, globalChunkVertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER,
-                     MAX_CHUNKS_GPU * CHUNK_MAX_VERTS * sizeof(OutVertexStd430),
-                     nullptr,
-                     GL_DYNAMIC_DRAW);
+        glBufferData(
+                GL_ARRAY_BUFFER,
+                (MAX_CHUNKS_GPU + LOD_SNAPSHOT_COUNT) * CHUNK_MAX_VERTS * sizeof(OutVertexStd430),
+                nullptr,
+                GL_DYNAMIC_DRAW
+        );
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-        size_t size = MAX_CHUNKS_GPU * CHUNK_MAX_VERTS * sizeof(OutVertexStd430);
+        size_t size = (MAX_CHUNKS_GPU + LOD_SNAPSHOT_COUNT)
+                      * CHUNK_MAX_VERTS * sizeof(OutVertexStd430);
         TracySecureAlloc(&globalChunkVertexBuffer, size);
 
         // Indirect command buffer
         glGenBuffers(1, &chunkIndirectBuffer);
 
-        std::vector<DrawArraysIndirectCommand> cmds(MAX_CHUNKS_GPU);
-        for (uint32_t s = 0; s < (uint32_t)MAX_CHUNKS_GPU; ++s) {
+        std::vector<DrawArraysIndirectCommand> cmds(MAX_CHUNKS_GPU + LOD_SNAPSHOT_COUNT);
+        for (uint32_t s = 0; s < cmds.size(); ++s) {
             cmds[s].count = 0;
             cmds[s].instanceCount = 1;
             cmds[s].first = s * (uint32_t)CHUNK_MAX_VERTS;
@@ -758,6 +1000,11 @@ namespace gl3 {
                      MAX_CHUNKS_GPU * FLUID_CHUNK_MAX_VERTS * sizeof(OutVertexStd430),
                      nullptr,
                      GL_DYNAMIC_DRAW);
+
+        GLint64 fluidBytes = 0;
+        glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &fluidBytes);
+        TracyPlot("GPU buffer: fluid vertices (MiB)", fluidBytes / (1024.0 * 1024.0));
+
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
         glGenBuffers(1, &fluidIndirectBuffer);
@@ -811,7 +1058,7 @@ namespace gl3 {
 
         fluidMarchingCubesShader->use();
 
-        uploadVoxelChunk(*chunk, nullptr);
+        //uploadVoxelChunk(*chunk, nullptr);
         resetAtomicCounter();
         glm::vec3 chunkOrigin(
                 chunk->coord.x * CHUNK_SIZE * VOXEL_SIZE,
@@ -866,7 +1113,6 @@ namespace gl3 {
         }
     }
 
-
     void ChunkRenderer::ensureFluidCounterReadbackBuffer(Chunk* chunk)
     {
         if (chunk->gpuCache.fluidCounterReadbackBuffer != 0) return;
@@ -917,5 +1163,19 @@ namespace gl3 {
             }
         }
         pendingFluidCountChunks.resize(writeIdx);
+    }
+
+    ChunkRenderer::~ChunkRenderer() {
+        for (auto& slot : voxelUploadRing) {
+            if (slot.fence) {
+                glDeleteSync(slot.fence);
+                slot.fence = nullptr;
+            }
+            if (slot.buffer) {
+                glDeleteBuffers(1, &slot.buffer);
+                slot.buffer = 0;
+            }
+        }
+        ssboVoxels = 0;
     }
 }

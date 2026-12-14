@@ -70,6 +70,18 @@ uniform sampler2DArray uRoughArray;
 uniform sampler2DArray uAOArray;
 uniform sampler2DArray uHeightArray;
 
+uniform bool uTerrainFadeEnabled;
+uniform float uTerrainVisibility;
+uniform float uTerrainFadeStart;
+uniform float uTerrainFadeEnd;
+
+uniform int uLodMode;
+uniform float uLodFade;
+
+uniform float uSpellHeat;
+uniform vec3 uSpellVelocityDir;
+uniform float uSpellHeatRadius;
+
 uniform float uNormalStrength;
 uniform float uHeightScale;
 uniform float uAOStrength;
@@ -259,7 +271,24 @@ sampler2DArray texArr, uint mat, vec3 p, vec3 Ngeom, out float filledOut)
 }
 
 void main() {
-    //if ((vFlags & 1u) != 0u) discard;
+    if (uTerrainFadeEnabled) {
+        float distanceFade = 1.0 - smoothstep(
+        uTerrainFadeStart,
+        uTerrainFadeEnd,
+        distance(viewPos, fragPos)
+        );
+
+        float coverage = clamp(uTerrainVisibility * distanceFade, 0.0, 1.0);
+
+        if (burnBayer4(gl_FragCoord.xy) >= coverage) {
+            discard;
+        }
+    }
+
+    float lodDither = burnBayer4(gl_FragCoord.xy + vec2(2.0, 1.0));
+
+    if (uLodMode == 1 && lodDither < uLodFade) discard;
+    if (uLodMode == 2 && lodDither >= uLodFade) discard;
 
     float alpha =1.0f;
     uint mat = (vFlags >> 1u) & 63u;
@@ -428,6 +457,18 @@ void main() {
 
         hdr *= 5.35;
     }
+
+    if (uSpellHeat > 0.0) {
+        float facing = max(dot(normalize(normal), uSpellVelocityDir), 0.0);
+        float n = burnNoise3D(
+        fragPos / max(uSpellHeatRadius, 0.001) * 5.0
+        - uSpellVelocityDir * time * 2.0
+        );
+
+        float heat = uSpellHeat * smoothstep(0.1, 0.85, facing) * mix(0.7, 1.3, n);
+        hdr += heat * mix(vec3(1.5, 0.18, 0.015), vec3(2.8, 1.0, 0.15), facing);
+    }
+
     vec3 color = pow(hdr, vec3(1.0 / (uGamma/2)));
     color = color / (color + vec3(1.0));
     color *= uBrightness;
