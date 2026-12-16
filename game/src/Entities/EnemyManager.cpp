@@ -262,27 +262,22 @@ namespace gl3 {
     void EnemyManager::applyDamageSphere(uint64_t enemyId,
                                          const glm::vec3& hitWorldPos,
                                          float radiusWorld,
-                                         float strength)
+                                         float carveStrength,
+                                         float healthDamage)
     {
         EnemyRuntime* e = findByBodyId(enemyId);
         if (!e) return;
 
-        glm::vec3 hitLocal = (hitWorldPos - e->inst.position);
-
-
-        glm::vec3 volumeCenterLocal = glm::vec3(16,16,16) * VOXEL_SIZE;
+        glm::vec3 hitLocal = hitWorldPos - e->inst.position;
+        glm::vec3 volumeCenterLocal = glm::vec3(16, 16, 16) * VOXEL_SIZE;
         glm::vec3 carveCenter = hitLocal + volumeCenterLocal;
 
-        e->volume.carveSphere(carveCenter, radiusWorld, strength);
-
-        e->inst.hp -= strength * 1.0f;
-        g_SoundManager.playSound(SoundID::MeatStick);
-        std::cout<<"Enemy Damage taken\n";
-
-
+        e->volume.carveSphere(carveCenter, radiusWorld, carveStrength);
+        e->inst.hp -= healthDamage;
         e->inst.meshDirty = true;
-    }
 
+        g_SoundManager.playSound(SoundID::MeatStick);
+    }
 
     EnemyRuntime* EnemyManager::findByBodyId(uint64_t bodyId) {
         for (auto& e : enemies) {

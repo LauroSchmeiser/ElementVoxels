@@ -44,7 +44,11 @@ namespace gl3 {
         void update(float dt, const glm::vec3& playerPos);
 
         // damage API
-        void applyDamageSphere(uint64_t enemyId, const glm::vec3& hitWorldPos, float radiusWorld, float strength);
+        void applyDamageSphere(uint64_t enemyId,
+                               const glm::vec3& hitWorldPos,
+                               float radiusWorld,
+                               float carveStrength,
+                               float healthDamage);
 
         std::vector<EnemyRuntime>& all() { return enemies; }
 

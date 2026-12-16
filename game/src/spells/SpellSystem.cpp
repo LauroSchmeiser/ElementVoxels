@@ -151,7 +151,7 @@ namespace gl3 {
     }
 
     void SpellSystem::castSphere(const glm::vec3 &center, float radius, uint64_t material, float strength,
-                                 const glm::vec3 &direction, float searchRadius, uint32_t allowedTypeMask) {
+                                 const glm::vec3 &direction, float searchRadius, uint32_t allowedTypeMask, float materialCostScale) {
         if (!spellCastAsync || !ctx.chunks) return;
 
         FormationParams params = FormationParams::Sphere(center, radius);
@@ -169,6 +169,7 @@ namespace gl3 {
         req.launchDir = direction;
         req.launchSpeed = strength * 120.0f * VOXEL_SIZE;
         req.lifetime = 20.0f;
+        req.materialCostScale = materialCostScale;
 
         spellCastAsync->enqueueOrReplaceQueued(std::move(req));
     }

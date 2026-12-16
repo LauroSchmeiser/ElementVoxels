@@ -19,6 +19,7 @@ namespace gl3 {
         body->position = position;
         body->prevPosition = position;
         body->velocity = glm::vec3(0.0f);
+        body->angularVelocity = glm::vec3(0.0f);
         body->mass = mass;
         body->shapeType = shape;
         body->shapeExtents = extents;
@@ -373,7 +374,6 @@ namespace gl3 {
             glm::vec3 newTangentVel = tangentVel * (1.0f - body.friction);
 
             body.velocity = newNormalVel + newTangentVel;
-            body.velocity*=(0.95f/glm::pow(body.mass,0.3f));
 
             if (glm::length(tangentVel) > 0.1f) {
                 glm::vec3 rotationAxis = glm::cross(normal, tangentVel);
@@ -529,7 +529,7 @@ namespace gl3 {
                         if (sphereIntersectsWorld(*body, p, n, pen) && !inEmissive) {
                             body->position = p;
 
-                            float impactSpeed = glm::length(body->velocity) * VOXEL_SIZE;
+                            float impactSpeed = glm::length(body->velocity);
                             glm::vec3 contactPoint = body->position - n * body->radius;
 
                             if (voxelCollisionCallback && impactSpeed > 1.0f * VOXEL_SIZE && body->impactVfxCooldown <= 0.0f) {
@@ -824,10 +824,6 @@ namespace gl3 {
             bodyB.velocity += frictionImpulse / bodyB.mass;
         }
 
-        bodyA.velocity*=(0.95f/glm::pow(bodyA.mass,0.3f));
-        bodyB.velocity*=(0.95f/glm::pow(bodyB.mass,0.3f));
-
-
         glm::vec3 contactPoint = (bodyA.position + bodyB.position) * 0.5f;
         glm::vec3 rA = contactPoint - bodyA.position;
         glm::vec3 rB = contactPoint - bodyB.position;
@@ -842,9 +838,17 @@ namespace gl3 {
             bodyB.impactVfxCooldown = impactVfxBaseCooldown;
 
             float impactSpeed = glm::length(relativeVel);
-            bodyBodyCollisionCallback(&bodyA, &bodyB, contactPoint, normal, impactSpeed);
+            bodyBodyCollisionCallback(
+                    &bodyA,
+                    &bodyB,
+                    contactPoint,
+                    normal,
+                    impactSpeed,
+                    glm::max(-velAlongNormal, 0.0f)
+            );
         }
     }
+
     float VoxelPhysicsManager::sampleFluidDensityTrilinear(const glm::vec3& worldPos) {
         if (!chunkManager) return -1000.0f;
 

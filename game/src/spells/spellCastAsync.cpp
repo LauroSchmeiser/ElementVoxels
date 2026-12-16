@@ -122,6 +122,8 @@ namespace gl3 {
         float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
         int maxVoxels = static_cast<int>((glm::pow(req.baseFormationParams.getBoundingRadius(),4)) / voxelVolume);
         maxVoxels = clampi(maxVoxels, 10, 350);
+        const float costScale = glm::clamp(req.materialCostScale, 0.05f, 1.0f);
+        maxVoxels = glm::max(4, static_cast<int>(maxVoxels * costScale));
 
         struct Candidate
         {
@@ -323,7 +325,7 @@ namespace gl3 {
             ZoneScopedN("SpellCastAsync::runJob::AdjustFormationAndTargets");
 
             const float voxelVolumeWorld = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
-            float desiredVolumeWorld = (float)visual.size() * voxelVolumeWorld;
+            float desiredVolumeWorld = (float)visual.size() * voxelVolumeWorld / costScale;
 
             const float packingEfficiency = 0.3f;
 

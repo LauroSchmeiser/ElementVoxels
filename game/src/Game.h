@@ -270,7 +270,7 @@ namespace gl3 {
                                  gl3::VoxelPhysicsBody *bodyB,
                                  const glm::vec3 &hitPos,
                                  const glm::vec3 &hitNormal,
-                                 float impactSpeed);
+                                 float impactSpeed, float normalImpactSpeed);
 
         void onPlayerBodyCollision(gl3::VoxelPhysicsBody *body,
                                    const glm::vec3 &hitPos,
@@ -938,6 +938,14 @@ namespace gl3 {
 
         std::array<SpellPreset, 3> spellPresets;
         int activeSpellPresetIndex = 0;
+
+        struct SpellModifiers {
+            float radius = 1.0f;
+            float range = 1.0f;
+            float materialCost = 1.0f;
+        };
+
+        SpellModifiers getSpellModifiers(uint64_t castMaterial);
 
         const SpellPreset &getSpellPreset(int i) const { return spellPresets[i]; }
 

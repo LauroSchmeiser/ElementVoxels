@@ -103,9 +103,10 @@ namespace gl3 {
         glm::vec3 currentContactNormal = glm::vec3(0.0f, 1.0f, 0.0f);
         bool hasWorldContact = false;
 
-        bool isInFluid = false;               // Currently inside fluid
-        float fluidDepth = 1.0f;              // Depth in fluid (for visual effects)
-        glm::vec3 fluidNormal = glm::vec3(0.0f, 1.0f, 0.0f);  // Surface normal
+        bool isInFluid = false;
+        uint32_t immersedMaterial = 0;
+        float fluidDepth = 1.0f;
+        glm::vec3 fluidNormal = glm::vec3(0.0f, 1.0f, 0.0f);
     };
 
     class CharacterController {
@@ -127,6 +128,18 @@ namespace gl3 {
 
         bool checkCameraCollision(glm::vec3& cameraPos, float eyeRadius,
                                   glm::vec3& outNormal, float& outPenetration) const;
+
+        struct EnvironmentMaterial {
+            bool valid = false;
+            bool fluid = false;
+            uint32_t id = 0;
+        };
+
+        EnvironmentMaterial getEnvironmentMaterial() const {
+            if (state.isInFluid) return {true, true, state.immersedMaterial};
+            if (state.isGrounded && state.hasWorldContact) return {true, false, state.currentContactMaterial};
+            return {};
+        }
 
     private:
         // Collision detection

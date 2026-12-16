@@ -28,6 +28,17 @@ namespace gl3 {
 
 ////-----Basics---------------------------------------------------------------------------------------------------------------------------------
 
+    static float calculateImpactPower(float mass, float normalSpeed) {
+        if (mass <= 0.0f || normalSpeed < 15.0f) {
+            return 0.0f;
+        }
+
+        const float massScale = std::sqrt(mass / 250.0f);
+        const float speedScale = std::pow(normalSpeed / 600.0f, 1.5f);
+
+        return glm::min(massScale * speedScale, 8.0f);
+    }
+
     void Game::ensurePreviewCube() {
         if (previewCubeVAO != 0) return;
 
@@ -529,8 +540,16 @@ namespace gl3 {
                        gl3::VoxelPhysicsBody* bodyB,
                        const glm::vec3& hitPos,
                        const glm::vec3& hitNormal,
-                       float impactSpeed) {
-                    onBodyBodyCollision(bodyA, bodyB, hitPos, hitNormal, impactSpeed);
+                       float impactSpeed,
+                       float normalImpactSpeed) {
+                    onBodyBodyCollision(
+                            bodyA,
+                            bodyB,
+                            hitPos,
+                            hitNormal,
+                            impactSpeed,
+                            normalImpactSpeed
+                    );
                 }
         );
         // body-world collision callback
@@ -2265,6 +2284,13 @@ namespace gl3 {
             return;
         }*/
 
+        const float normalSpeed = glm::max(-glm::dot(body->velocity, hitNormal), 0.0f);
+        const float impactPower = calculateImpactPower(body->mass, normalSpeed);
+
+        if (impactPower > 0.0f) {
+            createCraterAtPosition(hitPos, impactPower, body->radius);
+        }
+
         if(impactSpeed<500.0f)
         {
             SoLoud::handle h = g_SoundManager.playSound3D(
@@ -2282,9 +2308,6 @@ namespace gl3 {
                 float mass = spell->physicsBody ? spell->physicsBody->mass : 1.0f;
 
                 float craterStrength = glm::sqrt((impactSpeed * glm::pow(mass,1)*spell->physicsBody->radius)) / 30.0f;
-                float spellRadius = glm::max(spell->physicsBody->radius, 0.001f);
-                createCraterAtPosition(hitPos, craterStrength, spellRadius);
-
                 // Estimate removed voxels from crater strength
                 float removedVoxelEstimate = craterStrength * 40.0f;
 
@@ -2340,8 +2363,8 @@ namespace gl3 {
                                     && spell->destruct.volume.isInitialized()
                                     && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
                     if (canSplit) {
-                        spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
-                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
+                       /* spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);*/
                     }
                 }
                 spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
@@ -2350,51 +2373,37 @@ namespace gl3 {
 
     }
 
-    void Game::createCraterAtPosition(const glm::vec3& worldPos, float impactFactor, float spellRadius) {
-        TRACY_CPU_ZONE("CraterAtPos");
-        int cx = worldToChunk(worldPos.x);
-        int cy = worldToChunk(worldPos.y);
-        int cz = worldToChunk(worldPos.z);
+    void Game::createCraterAtPosition(const glm::vec3& worldPos,
+                                      float impactFactor,
+                                      float spellRadius)
+    {
+        if (!chunkManager || impactFactor <= 0.0f) return;
 
-        ChunkCoord coord{cx, cy, cz};
-        Chunk* chunk = chunkManager->getOrCreateChunk(coord);
+        const float craterRadius = glm::clamp(
+                spellRadius * (0.65f + 0.55f * std::sqrt(impactFactor)),
+                0.5f * VOXEL_SIZE,
+                10.0f * VOXEL_SIZE
+        );
 
-        if (!chunk||chunk->isCleared||!chunk->voxelData) {
-            std::cout << "No chunk found at impact position\n";
-            return;
-        }
-
-        glm::vec3 chunkMin = getChunkMin(coord);
-        glm::vec3 localPos = (worldPos - chunkMin) / VOXEL_SIZE;
-
-        int vx = glm::clamp(static_cast<int>(std::round(localPos.x)), 0, CHUNK_SIZE);
-        int vy = glm::clamp(static_cast<int>(std::round(localPos.y)), 0, CHUNK_SIZE);
-        int vz = glm::clamp(static_cast<int>(std::round(localPos.z)), 0, CHUNK_SIZE);
-
-        glm::ivec3 voxelPos(vx, vy, vz);
-
-        float originalCraterRadius = 2.0f * VOXEL_SIZE;
-        float craterRadius = originalCraterRadius * impactFactor * (spellRadius / (5.0f * VOXEL_SIZE));
-        float maxCraterDepth = 2.5f * impactFactor;
-
-        craterRadius = glm::clamp(craterRadius, VOXEL_SIZE, 10.0f * VOXEL_SIZE);
-        maxCraterDepth = glm::clamp(maxCraterDepth, 1.0f, 5.0f);
+        const float craterDepth = glm::clamp(
+                0.7f + 1.2f * std::pow(impactFactor, 0.65f),
+                0.7f,
+                8.0f
+        );
 
         std::vector<ChunkCoord> touched;
-        touched.reserve(64);
-
         FastCraterCarver::carveCrater(
                 chunkManager.get(),
                 worldPos,
                 craterRadius,
-                maxCraterDepth,
+                craterDepth,
                 -0.5f,
                 &touched,
-                /*autoCreateChunks=*/false
+                false
         );
 
-        for (const ChunkCoord& c : touched) {
-            markChunkModified(c);
+        for (const ChunkCoord& coord : touched) {
+            markChunkModified(coord);
         }
     }
 
@@ -3250,7 +3259,7 @@ namespace gl3 {
                                    gl3::VoxelPhysicsBody* bodyB,
                                    const glm::vec3& hitPos,
                                    const glm::vec3& hitNormal,
-                                   float impactSpeed)
+                                   float impactSpeed, float normalImpactSpeed)
     {
         if (!bodyA || !bodyB) return;
 
@@ -3294,37 +3303,58 @@ namespace gl3 {
                                         gl3::VoxelPhysicsBody* other,
                                         bool ignoreThisSide)
         {
-            if (!self || ignoreThisSide) return;
+            if (!self || !other || ignoreThisSide) return;
 
-            // 1) Enemy damage path
+            const float power = calculateImpactPower(other->mass, normalImpactSpeed);
+            if (power <= 0.0f) return;
+
+            const float damageRadius = glm::clamp(
+                    other->radius * (0.5f + 0.25f * std::sqrt(power)),
+                    0.5f * VOXEL_SIZE,
+                    8.0f * VOXEL_SIZE
+            );
+
+            const float carveStrength = glm::clamp(power * 2.0f, 0.2f, 8.0f);
+            const float healthDamage = power * 120.0f;
+
             if (enemyManager) {
-                enemyManager->applyDamageSphere(self->id, hitPos, self->radius, impactSpeed);
+                enemyManager->applyDamageSphere(
+                        self->id,
+                        hitPos,
+                        damageRadius,
+                        carveStrength,
+                        healthDamage
+                );
             }
 
-            // 2) Spell/destructible damage path
             SpellEffect* spell = self->ownerSpell;
             if (!spell) {
-                uint64_t spellId = (uint64_t)(uintptr_t)self->userData;
+                uint64_t spellId = static_cast<uint64_t>(
+                        reinterpret_cast<uintptr_t>(self->userData)
+                );
                 spell = spellSystem ? spellSystem->findSpellById(spellId) : nullptr;
             }
 
-            if (spell) {
-                // Convert world hit to local spell volume and carve damage
-                const glm::vec3 localHit = spell->destruct.worldToLocal(hitPos, spell->center,spell->physicsBody->orientation);
+            if (spell && spell->physicsBody) {
+                const glm::vec3 localHit = spell->destruct.worldToLocal(
+                        hitPos,
+                        spell->center,
+                        spell->physicsBody->orientation
+                );
 
-                // Tune these two to taste:
-                const float damageRadius   = glm::max(self->radius * 0.35f, 1.5f * VOXEL_SIZE);
-                const float damageStrength = glm::clamp(impactSpeed * 0.05f, 0.5f, 8.0f);
-
-                spell->destruct.volume.carveSphere(localHit, damageRadius, damageStrength);
-                spell->destruct.meshDirty = true; // ensure remesh
+                spell->destruct.volume.carveSphere(
+                        localHit,
+                        damageRadius,
+                        carveStrength
+                );
+                spell->destruct.meshDirty = true;
             }
         };
 
-        // Apply to BOTH sides
-        if(bodyB&&bodyA&&impactSpeed<500.0f) {
-            applyDamageToOneBody(bodyA, bodyB, dA.ignoreCollision);
-            applyDamageToOneBody(bodyB, bodyA, dB.ignoreCollision);
+        applyDamageToOneBody(bodyA, bodyB, dA.ignoreCollision);
+        applyDamageToOneBody(bodyB, bodyA, dB.ignoreCollision);
+
+        if (impactSpeed < 500.0f) {
             spawnImpactEffect(hitPos, hitNormal, impactSpeed, 100.0f, glm::vec3(0.45f));
             return;
         }
@@ -3371,8 +3401,8 @@ namespace gl3 {
                                     && spell->destruct.volume.isInitialized()
                                     && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
                     if (canSplit) {
-                        spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
-                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
+                        /*spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);*/
                     }
                 }
                 spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
@@ -3418,8 +3448,8 @@ namespace gl3 {
                                     && spell->destruct.volume.isInitialized()
                                     && spellSystem->countSolidCorners(spell->destruct.volume) > kMinSplitVoxels;
                     if (canSplit) {
-                        spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
-                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);
+                      /*  spellSystem->splitDestructibleObject(spell->destruct, *spell->physicsBody,
+                                                             hitPos, hitNormal, 1.0f, glm::sqrt(impactSpeed)/10.0f);*/
                     }
                 }
                 spawnImpactEffect(hitPos, hitNormal, impactSpeed, removedVoxelEstimate, tint);
@@ -3771,18 +3801,18 @@ void Game::update() {
     }
 
     if (actions["CastSphere"].wasJustReleased) {
-        std::cout << "Sphere Spell Triggered\n";
-        RayCastResult hit = rayCastFromCamera(5.0f);
-        glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
-                                (cameraPos + getCameraFront() * 35.0f);
+        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
+        RayCastResult hit = rayCastFromCamera(5.0f * mod.range);
+        glm::vec3 spellCenter = hit.hit ? hit.hitPosition
+                                        : (cameraPos + getCameraFront() * 35.0f * mod.range);
 
-        // Cast spell with physics enabled
-        float spellRadius = 2.0f * VOXEL_SIZE;  // Adjust size
-        float spellStrength = 3.0f;              // Affects velocity
+        float spellRadius = 2.0f * VOXEL_SIZE * mod.radius;
+        float spellStrength = 3.0f;
 
         if (spellSystem)
             spellSystem->castSphere(spellCenter, spellRadius, activeSpellMat, spellStrength, getCameraFront(),
-                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}));
+                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}),
+                                    mod.materialCost);
     }
 
 
@@ -3886,6 +3916,7 @@ void Game::update() {
     }
     if (actions["CastFleshSphere"].wasJustReleased) {
         std::cout << "Flesh Sphere Spell Triggered\n";
+        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
         RayCastResult hit = rayCastFromCamera(5.0f);
         glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
                                 (cameraPos + getCameraFront() * 35.0f);
@@ -3896,10 +3927,12 @@ void Game::update() {
 
         if (spellSystem)
             spellSystem->castSphere(spellCenter, spellRadius, 7, spellStrength, getCameraFront(),
-                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}));
+                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}),mod.materialCost);
     }
     if (actions["CastFireSphere"].wasJustReleased) {
         std::cout << "Fire Sphere Spell Triggered\n";
+        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
+
         RayCastResult hit = rayCastFromCamera(5.0f);
         glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
                                 (cameraPos + getCameraFront() * 35.0f);
@@ -3909,7 +3942,7 @@ void Game::update() {
         float spellStrength = 1.0f;              // Affects velocity
 
         if (spellSystem)
-            spellSystem->castSphere(spellCenter, spellRadius, 9u, spellStrength, getCameraFront(), VOXEL_SIZE*CHUNK_SIZE*3,  makeVoxelTypeMask({2u}));
+            spellSystem->castSphere(spellCenter, spellRadius, 9u, spellStrength, getCameraFront(), VOXEL_SIZE*CHUNK_SIZE*3,  makeVoxelTypeMask({2u}),mod.materialCost);
     }
 
 if (actions["CastWall"].wasJustReleased) {
@@ -7513,5 +7546,32 @@ bool Game::shouldKeepChunkResident(
 
     SkillTreeUI Game::getSkillTree() {
         return skillTree;
+    }
+
+    Game::SpellModifiers Game::getSpellModifiers(uint64_t castMaterial) {
+        SpellModifiers m;
+        const auto env = characterController->getEnvironmentMaterial();
+
+        if (env.valid && env.id == 6u) {
+            if (env.fluid) m.range = 1.5f;
+            else m.radius = 1.5f;
+            if(skillTree.GetPage(3).skills[1].level>0)
+            {
+                m.radius*=2;
+                m.range*=2;
+            }
+            if(skillTree.GetPage(3).skills[9].level>0)
+            {
+                m.radius*=3;
+                m.range*=3;
+            }
+        }
+
+        if (castMaterial == 2u || castMaterial == 12u) {
+            m.materialCost = 0.6f;
+            m.radius *= 1.25f;
+        }
+
+        return m;
     }
 }

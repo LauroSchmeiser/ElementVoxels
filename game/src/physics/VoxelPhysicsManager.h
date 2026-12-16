@@ -23,7 +23,8 @@ namespace gl3 {
                 VoxelPhysicsBody* bodyB,
                 const glm::vec3& hitPos,
                 const glm::vec3& hitNormal,
-                float impactSpeed
+                float impactSpeed,
+                float normalImpactSpeed
         )>;
         using BodyBodyPreSolveCallback = std::function<bool(
                 VoxelPhysicsBody* bodyA,

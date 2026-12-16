@@ -23,6 +23,7 @@ namespace gl3 {
         uint64_t targetMaterial = 0;
         std::vector<uint64_t> excludedMaterials;
         float strength = 1.0f;
+        float materialCostScale = 1.0f;
         FormationParams baseFormationParams;
 
         // --- Physics snapshot (captured on main thread at cast time) ---

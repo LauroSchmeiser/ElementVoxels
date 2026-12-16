@@ -610,6 +610,10 @@ namespace gl3 {
         // Check if player is in fluid
         bool wasInFluid = state.isInFluid;
         state.isInFluid = isPointInFluid(chunkManager, state.position);
+        state.immersedMaterial = state.isInFluid
+                                 ? Game::sampleMaterialAtWorld(chunkManager, state.position)
+                                 : 0u;
+
         if(!wasInFluid&&state.isInFluid)
         {
             SoLoud::handle h = g_SoundManager.playSound3D(

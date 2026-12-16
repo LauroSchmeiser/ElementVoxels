@@ -36,7 +36,7 @@ namespace gl3 {
 
         void castSphere(const glm::vec3& center, float radius, uint64_t material, float strength,
                         const glm::vec3& direction, float searchRadius,
-                        uint32_t allowedTypeMask = kAllVoxelTypesMask);
+                        uint32_t allowedTypeMask = kAllVoxelTypesMask, float materialCostScale = 1.0f);
 
         void castWall(const glm::vec3& center, const glm::vec3& normal,
                       float width, float height, float thickness,
