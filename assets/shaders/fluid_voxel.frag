@@ -55,6 +55,12 @@ uniform int uNormalYFlip;
 uniform int uFluidDebugMode;
 uniform float uTime;
 
+uniform float uTerrainVisibility;
+uniform float uTerrainFadeStart;
+uniform float uTerrainFadeEnd;
+uniform int uLodMode;
+uniform float uLodFade;
+
 const float PI = 3.14159265;
 const float BASE_HEIGHT = 0.5;
 const float BASE_ROUGHNESS = 0.22;
@@ -168,8 +174,41 @@ out float filledOut)
     return normalize(nX * w.x + nY * w.y + nZ * w.z);
 }
 
+float bayer4(vec2 p) {
+    int x = int(mod(p.x, 4.0));
+    int y = int(mod(p.y, 4.0));
+
+    int m[16] = int[16](
+    0, 8, 2, 10,
+    12, 4, 14, 6,
+    3, 11, 1, 9,
+    15, 7, 13, 5
+    );
+
+    return (float(m[x + y * 4]) + 0.5) / 16.0;
+}
+
 void main()
 {
+    float visibility = clamp(
+    uTerrainVisibility * (
+    1.0 - smoothstep(
+    uTerrainFadeStart,
+    uTerrainFadeEnd,
+    distance(viewPos, vWorldPos)
+    )
+    ),
+    0.0,
+    1.0
+    );
+
+    if (bayer4(gl_FragCoord.xy) >= visibility) discard;
+
+    float lodDither = bayer4(gl_FragCoord.xy + vec2(2.0, 1.0));
+
+    if (uLodMode == 1 && lodDither < uLodFade) discard;
+    if (uLodMode == 2 && lodDither >= uLodFade) discard;
+
     uint sourceMaterial = (vFlags >> 1u) & 63u;
     uint mat = min(sourceMaterial, 9u);
     uint id = mat + 10u;

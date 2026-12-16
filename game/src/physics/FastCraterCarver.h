@@ -6,6 +6,7 @@
 #include <vector>
 #include "rendering/VoxelStructures.h"
 #include "rendering/Chunk.h"
+#include "../Game.h"
 
 namespace gl3 {
 
@@ -140,4 +141,101 @@ namespace gl3 {
         }
     };
 
+    static void carveImpact(
+            FixedGridChunkManager* mgr,
+            const glm::vec3& surface,
+            const glm::vec3& normal,
+            float radius,
+            float depth,
+            std::vector<ChunkCoord>& touched)
+    {
+        if (!mgr || radius <= 0.0f || depth <= 0.0f) return;
+
+        const float normalLength = glm::length(normal);
+        if (normalLength < 1e-6f) return;
+
+        const glm::vec3 n = normal / normalLength;
+        const float verticalRadius = depth / 0.7f;
+        const glm::vec3 center = surface + n * (0.3f * verticalRadius);
+        const float band = VOXEL_SIZE * 1.5f;
+        const float distanceScale = std::min(radius, verticalRadius);
+        const float outerScale = 1.0f + band / distanceScale;
+        const glm::vec3 normalSquared = n * n;
+
+        const glm::vec3 extents = glm::sqrt(
+                glm::max(
+                        glm::vec3(0.0f),
+                        radius * radius * (glm::vec3(1.0f) - normalSquared) +
+                        verticalRadius * verticalRadius * normalSquared
+                )
+        ) * outerScale;
+
+        const glm::vec3 lower =
+                center - extents - glm::vec3(VOXEL_SIZE * 0.001f);
+        const glm::vec3 upper = center + extents;
+
+        for (int cx = worldToChunk(lower.x); cx <= worldToChunk(upper.x); ++cx) {
+            for (int cy = worldToChunk(lower.y); cy <= worldToChunk(upper.y); ++cy) {
+                for (int cz = worldToChunk(lower.z); cz <= worldToChunk(upper.z); ++cz) {
+                    const ChunkCoord coord{cx, cy, cz};
+                    Chunk* chunk = mgr->getChunk(coord);
+
+                    if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+
+                    const glm::vec3 chunkMin = FastCraterCarver::chunkMinWorld(coord);
+                    const glm::vec3 localMin = (lower - chunkMin) / VOXEL_SIZE;
+                    const glm::vec3 localMax = (upper - chunkMin) / VOXEL_SIZE;
+
+                    const glm::ivec3 first = glm::max(
+                            glm::ivec3(0),
+                            glm::ivec3(glm::floor(localMin))
+                    );
+
+                    const glm::ivec3 last = glm::min(
+                            glm::ivec3(CHUNK_SIZE),
+                            glm::ivec3(glm::ceil(localMax))
+                    );
+
+                    bool changed = false;
+
+                    for (int x = first.x; x <= last.x; ++x) {
+                        for (int y = first.y; y <= last.y; ++y) {
+                            for (int z = first.z; z <= last.z; ++z) {
+                                Voxel& voxel = chunk->voxels(x, y, z);
+                                if (voxel.type != 1u && voxel.type != 2u) continue;
+
+                                const glm::vec3 offset =
+                                        chunkMin + glm::vec3(x, y, z) * VOXEL_SIZE -
+                                        center;
+
+                                const float axial = glm::dot(offset, n);
+                                const glm::vec3 radial = offset - axial * n;
+
+                                const float q = std::sqrt(
+                                        glm::dot(radial, radial) / (radius * radius) +
+                                        axial * axial / (verticalRadius * verticalRadius)
+                                );
+
+                                const float cutDensity = (q - 1.0f) * distanceScale;
+
+                                if (cutDensity >= band || cutDensity >= voxel.density) {
+                                    continue;
+                                }
+
+                                voxel.density = cutDensity;
+                                if (voxel.density < -0.5f) voxel.type = 0u;
+                                changed = true;
+                            }
+                        }
+                    }
+
+                    if (changed) {
+                        chunk->meshDirty = true;
+                        chunk->lightingDirty = true;
+                        touched.push_back(coord);
+                    }
+                }
+            }
+        }
+    }
 }

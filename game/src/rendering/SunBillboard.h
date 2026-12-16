@@ -7,6 +7,7 @@ struct SunInstance {
     glm::vec3 position;
     float scale;
     glm::vec3 color;
+    bool distanceFade = true;
 };
 
 class SunBillboard {
@@ -19,8 +20,15 @@ public:
 
     // call every frame with current view/proj/time
     // instances: vector of SunInstance
-    void render(const std::vector<SunInstance>& instances, const glm::mat4& view, const glm::mat4& proj, float time, float gamma, float brightness);
-
+    void render(const std::vector<SunInstance>& instances,
+                const glm::mat4& view,
+                const glm::mat4& proj,
+                float time,
+                float gamma,
+                float brightness,
+                const glm::vec3& cameraPos,
+                float fadeStart,
+                float fadeEnd);
     void shutdown();
 
 private:

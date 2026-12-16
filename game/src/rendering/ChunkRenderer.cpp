@@ -186,6 +186,53 @@ namespace gl3 {
                 sourceCommand, targetCommand, sizeof(command.count)
         );
 
+        if (chunk->hasFluid) {
+            const GLsizeiptr fluidVertexBytes =
+                    static_cast<GLsizeiptr>(
+                            FLUID_CHUNK_MAX_VERTS * sizeof(OutVertexStd430)
+                    );
+
+            const GLintptr sourceFluid =
+                    static_cast<GLintptr>(chunk->gpuSlot) * fluidVertexBytes;
+
+            const GLintptr targetFluid =
+                    static_cast<GLintptr>(slot) * fluidVertexBytes;
+
+            glBindBuffer(GL_COPY_READ_BUFFER, globalFluidVertexBuffer);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, globalFluidVertexBuffer);
+
+            glCopyBufferSubData(
+                    GL_COPY_READ_BUFFER,
+                    GL_COPY_WRITE_BUFFER,
+                    sourceFluid,
+                    targetFluid,
+                    fluidVertexBytes
+            );
+
+            DrawArraysIndirectCommand fluidCommand{};
+            fluidCommand.instanceCount = 1;
+            fluidCommand.first = slot * static_cast<uint32_t>(FLUID_CHUNK_MAX_VERTS);
+            fluidCommand.baseInstance = chunk->gpuSlot;
+
+            glBindBuffer(GL_COPY_READ_BUFFER, fluidIndirectBuffer);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, fluidIndirectBuffer);
+
+            glBufferSubData(
+                    GL_COPY_WRITE_BUFFER,
+                    targetCommand,
+                    sizeof(fluidCommand),
+                    &fluidCommand
+            );
+
+            glCopyBufferSubData(
+                    GL_COPY_READ_BUFFER,
+                    GL_COPY_WRITE_BUFFER,
+                    sourceCommand,
+                    targetCommand,
+                    sizeof(fluidCommand.count)
+            );
+        }
+
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 
@@ -447,7 +494,7 @@ namespace gl3 {
             }
 
             if (chunk->hasFluid) {
-                generateFluidMesh(chunk);
+                generateFluidMesh(chunk, lodToStep(lod));
             }
         } catch (...) {
             slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -664,34 +711,6 @@ namespace gl3 {
 
     void ChunkRenderer::buildAndUploadChunkLightIndexBuffer(int camCX, int camCY, int camCZ, int renderRadius)
     {
-        //TracySecureFree(&ssboChunkLightIdx);
-
-        static int lastUpdateFrame = -1;
-        static int lastCamCX = camCX, lastCamCY = camCY, lastCamCZ = camCZ;
-        static int lastRenderRadius = renderRadius;
-
-        const int UPDATE_INTERVAL = 213;
-        const int CAM_MOVE_THRESHOLD = 5;
-
-        bool needsUpdate = false;
-
-        if ((std::abs(camCX - lastCamCX) >= CAM_MOVE_THRESHOLD ||
-             std::abs(camCY - lastCamCY) >= CAM_MOVE_THRESHOLD ||
-             std::abs(camCZ - lastCamCZ) >= CAM_MOVE_THRESHOLD ||
-             renderRadius != lastRenderRadius)||(frameCounter - lastUpdateFrame >= UPDATE_INTERVAL)) {
-            needsUpdate = true;
-        }
-
-        if (!needsUpdate) {
-            return; // Skip update this frame
-        }
-
-        lastUpdateFrame = frameCounter;
-        lastCamCX = camCX;
-        lastCamCY = camCY;
-        lastCamCZ = camCZ;
-        lastRenderRadius = renderRadius;
-
         std::vector<ChunkLightIndexGpu> chunkIdx(MAX_CHUNKS_GPU);
         for (auto& e : chunkIdx) {
             e.count = 0;
@@ -709,10 +728,8 @@ namespace gl3 {
                     chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
                         continue;
                     }
-                    if (frameCounter - chunk->gpuCache.lastLightUpdateFrame > LIGHT_UPDATE_INTERVAL ||
-                        chunk->gpuCache.nearbyLights.empty()) {
-                        updateChunkLights(chunk);
-                    }
+
+                    updateChunkLights(chunk);
 
                     auto& dst = chunkIdx[chunk->gpuSlot];
                     int num = std::min((int)chunk->gpuCache.nearbyLights.size(), MAX_LIGHTS);
@@ -846,6 +863,9 @@ namespace gl3 {
     void ChunkRenderer::updateLightSpatialHash() {
         lightSpatialHash.clear();
         flatEmissiveLightList.clear();
+        chunkManager->forEachChunk([](Chunk* chunk) {
+            if (chunk) chunk->gpuCache.nearbyLights.clear();
+        });
         mergedEmissiveLightPool.clear();
 
         // 1) Gather raw pointers (lights stored inside chunks) and fill spatial-hash as before
@@ -880,15 +900,14 @@ namespace gl3 {
             if (used[i]) continue;
             used[i] = 1;
 
-            // accumulate weighted by intensity (so stronger lights dominate)
-            float totalIntensity = 0.0f;
-            glm::vec3 accumPos(0.0f);
-            glm::vec3 accumColor(0.0f);
-            uint32_t mergedId = rawLights[i]->id; // base id
-            int amountMerged = 0;
+            float totalIntensity = rawLights[i]->intensity;
+            const float seedWeight = glm::max(1.0f, rawLights[i]->intensity);
+            glm::vec3 accumPos = rawLights[i]->pos * seedWeight;
+            glm::vec3 accumColor = rawLights[i]->color * seedWeight;
+            uint32_t mergedId = rawLights[i]->id;
+            int amountMerged = 1;
 
-            // merge any other lights that lie within MERGE_RADIUS of rawLights[i]
-            for (size_t j = i; j < rawLights.size(); ++j) {
+            for (size_t j = i + 1; j < rawLights.size(); ++j) {
                 if (used[j]) continue;
                 float d2 = glm::dot(rawLights[i]->pos - rawLights[j]->pos, rawLights[i]->pos - rawLights[j]->pos);
                 if (d2 <= MERGE_RADIUS_SQ) {
@@ -941,7 +960,25 @@ namespace gl3 {
         }
 
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboLights);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, gpu.size() * sizeof(VoxelLightGpu), gpu.data());
+        if (gpu.size() > mergedLightCapacity) {
+            mergedLightCapacity = gpu.size();
+
+            glBufferData(
+                    GL_SHADER_STORAGE_BUFFER,
+                    mergedLightCapacity * sizeof(VoxelLightGpu),
+                    nullptr,
+                    GL_DYNAMIC_DRAW
+            );
+        }
+
+        if (!gpu.empty()) {
+            glBufferSubData(
+                    GL_SHADER_STORAGE_BUFFER,
+                    0,
+                    gpu.size() * sizeof(VoxelLightGpu),
+                    gpu.data()
+            );
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
 
@@ -997,7 +1034,9 @@ namespace gl3 {
         glGenBuffers(1, &globalFluidVertexBuffer);
         glBindBuffer(GL_ARRAY_BUFFER, globalFluidVertexBuffer);
         glBufferData(GL_ARRAY_BUFFER,
-                     MAX_CHUNKS_GPU * FLUID_CHUNK_MAX_VERTS * sizeof(OutVertexStd430),
+                     (MAX_CHUNKS_GPU + LOD_SNAPSHOT_COUNT) *
+                     FLUID_CHUNK_MAX_VERTS *
+                     sizeof(OutVertexStd430),
                      nullptr,
                      GL_DYNAMIC_DRAW);
 
@@ -1009,8 +1048,9 @@ namespace gl3 {
 
         glGenBuffers(1, &fluidIndirectBuffer);
 
-        std::vector<DrawArraysIndirectCommand> cmds(MAX_CHUNKS_GPU);
-        for (uint32_t s = 0; s < (uint32_t)MAX_CHUNKS_GPU; ++s) {
+        std::vector<DrawArraysIndirectCommand> cmds(MAX_CHUNKS_GPU + LOD_SNAPSHOT_COUNT);
+
+        for (uint32_t s = 0; s < cmds.size(); ++s) {
             cmds[s].count = 0;
             cmds[s].instanceCount = 1;
             cmds[s].first = s * (uint32_t)FLUID_CHUNK_MAX_VERTS;
@@ -1044,7 +1084,7 @@ namespace gl3 {
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
-    void ChunkRenderer::generateFluidMesh(Chunk* chunk)
+    void ChunkRenderer::generateFluidMesh(Chunk* chunk, int lodStep)
     {
         if (!chunk || !chunk->voxelData || chunk->isCleared) {
             return;
@@ -1070,6 +1110,12 @@ namespace gl3 {
         fluidMarchingCubesShader->setUInt("uChunkSlot", chunk->gpuSlot);
         fluidMarchingCubesShader->setUInt("uChunkMaxVerts", (uint32_t)FLUID_CHUNK_MAX_VERTS);
 
+        fluidMarchingCubesShader->setInt("uLodStep", lodStep);
+        fluidMarchingCubesShader->setFloat(
+                "uNormalH",
+                0.5f * static_cast<float>(lodStep)
+        );
+
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssboVoxels);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssboEdgeTable);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, ssboTriTable);
@@ -1077,7 +1123,7 @@ namespace gl3 {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, globalFluidVertexBuffer);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, fluidIndirectBuffer);
 
-        int cellsPerAxis = DIM - 1;
+        int cellsPerAxis = CHUNK_SIZE / lodStep;
         int groups = (cellsPerAxis + 7) / 8;
 
         glDispatchCompute(groups, groups, groups);

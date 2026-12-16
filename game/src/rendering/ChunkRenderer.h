@@ -25,7 +25,7 @@ namespace gl3 {
 
         GLuint globalChunkVertexBuffer = 0;
 
-        size_t vertLimit=6000;
+        size_t vertLimit = 6000;
 
         struct VoxelUploadSlot {
             GLuint buffer = 0;
@@ -98,12 +98,13 @@ namespace gl3 {
         void collectMergedEmissiveBillboards(std::vector<SunInstance>& out);
 
         GLuint ssboLights = 0;
+        size_t mergedLightCapacity = 1024;
         GLuint ssboChunkLightIdx = 0;
 
         void setupLightSSBOs();
 
         void setupFluidBatchBuffers(int maxChunksGpu);
-        void generateFluidMesh(Chunk* chunk);
+        void generateFluidMesh(Chunk* chunk, int lodStep);
         size_t FLUID_CHUNK_MAX_VERTS=0;
         std::unique_ptr<Shader> fluidMarchingCubesShader;
         GLuint globalFluidVertexBuffer = 0;

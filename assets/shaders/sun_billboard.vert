@@ -5,6 +5,8 @@ layout(location = 2) in vec4 aInstanceColor;
 
 out vec2 vUv;
 out vec3 vColor;
+out vec3 vWorldPos;
+flat out float vDistanceFade;
 
 uniform mat4 view;
 uniform mat4 proj;
@@ -24,4 +26,7 @@ void main() {
     vUv = aQuadPos;
 
     vColor = aInstanceColor.rgb;
+
+    vWorldPos = corner;
+    vDistanceFade = aInstanceColor.a;
 }

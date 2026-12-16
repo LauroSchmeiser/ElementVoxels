@@ -139,21 +139,23 @@ bool reserveVertices(uint count, out uint localIdx)
 }
 
 void main() {
-    ivec3 cell = ivec3(gl_GlobalInvocationID);
-    ivec3 cellsDim = voxelGridDim - ivec3(1);
+    ivec3 cellCoord = ivec3(gl_GlobalInvocationID);
+    ivec3 cellsDim = (voxelGridDim - ivec3(2)) / uLodStep;
 
-    if (any(greaterThanEqual(cell, cellsDim))) {
+    if (any(greaterThanEqual(cellCoord, cellsDim))) {
         return;
     }
 
+    ivec3 cell = ivec3(1) + cellCoord * uLodStep;
+
     ivec3 p0 = cell;
-    ivec3 p1 = cell + ivec3(1, 0, 0);
-    ivec3 p2 = cell + ivec3(1, 1, 0);
-    ivec3 p3 = cell + ivec3(0, 1, 0);
-    ivec3 p4 = cell + ivec3(0, 0, 1);
-    ivec3 p5 = cell + ivec3(1, 0, 1);
-    ivec3 p6 = cell + ivec3(1, 1, 1);
-    ivec3 p7 = cell + ivec3(0, 1, 1);
+    ivec3 p1 = cell + ivec3(uLodStep, 0, 0);
+    ivec3 p2 = cell + ivec3(uLodStep, uLodStep, 0);
+    ivec3 p3 = cell + ivec3(0, uLodStep, 0);
+    ivec3 p4 = cell + ivec3(0, 0, uLodStep);
+    ivec3 p5 = cell + ivec3(uLodStep, 0, uLodStep);
+    ivec3 p6 = cell + ivec3(uLodStep, uLodStep, uLodStep);
+    ivec3 p7 = cell + ivec3(0, uLodStep, uLodStep);
 
     ivec3 corners[8] = ivec3[](
     p0, p1, p2, p3,

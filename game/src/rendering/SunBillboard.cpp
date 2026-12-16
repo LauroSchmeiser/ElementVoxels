@@ -53,7 +53,16 @@ void SunBillboard::init(int maxInst) {
     glBindVertexArray(0);
 }
 
-void SunBillboard::render(const std::vector<SunInstance>& instances, const glm::mat4& view, const glm::mat4& proj, float time, float gamma, float brightness) {
+void SunBillboard::render(const std::vector<SunInstance>& instances,
+                          const glm::mat4& view,
+                          const glm::mat4& proj,
+                          float time,
+                          float gamma,
+                          float brightness,
+                          const glm::vec3& cameraPos,
+                          float fadeStart,
+                          float fadeEnd)
+{
     if (instances.empty()) return;
 
     int count = (int)instances.size();
@@ -79,7 +88,7 @@ void SunBillboard::render(const std::vector<SunInstance>& instances, const glm::
         colorData[i*4 + 0] = s.color.r;
         colorData[i*4 + 1] = s.color.g;
         colorData[i*4 + 2] = s.color.b;
-        colorData[i*4 + 3] = 1.0f;
+        colorData[i*4 + 3] = s.distanceFade ? 1.0f : 0.0f;
     }
 
     glBindBuffer(GL_ARRAY_BUFFER, instanceVBO);
@@ -100,7 +109,9 @@ void SunBillboard::render(const std::vector<SunInstance>& instances, const glm::
     shader->setFloat("time", time);
     shader->setFloat("uGamma",gamma);
     shader->setFloat("uBrightness",brightness);
-
+    shader->setVec3("uCameraPos", cameraPos);
+    shader->setFloat("uFadeStart", fadeStart);
+    shader->setFloat("uFadeEnd", fadeEnd);
 
     glBindVertexArray(vao);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, count);

@@ -9,7 +9,9 @@ out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vColor;
 flat out uint vFlags;
+flat out uint vChunkSlot;
 
+uniform uint uLightChunkSlot;
 uniform mat4 model;
 uniform mat4 mvp;
 uniform float uTime;
@@ -35,4 +37,5 @@ void main()
     vFlags = aFlags;
 
     gl_Position = mvp * vec4(pos, 1.0);
+    vChunkSlot = uLightChunkSlot;
 }

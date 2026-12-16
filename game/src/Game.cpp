@@ -496,7 +496,7 @@ namespace gl3 {
         ctx.chunks = chunkManager.get();
         ctx.physics = voxelPhysics.get();
         ctx.skillTree = &skillTree;
-        ctx.worldToChunk = [](float w){ return Game::worldToChunk(w); };
+        ctx.worldToChunk = [](float w){ return worldToChunk(w); };
         ctx.getCameraFront = [this](){ return getCameraFront(); };
         ctx.getChunkMin = [this](const ChunkCoord& c){ return getChunkMin(c); };
         ctx.markChunkModified = [this](const ChunkCoord& c){ markChunkModified(c); };
@@ -2046,11 +2046,6 @@ namespace gl3 {
         return false;
     }
 
-    int Game::worldToChunk(float worldPos) {
-        const float chunkWorldSize = CHUNK_SIZE * VOXEL_SIZE;
-        return (int)std::floor(worldPos / chunkWorldSize);
-    }
-
     glm::vec3 Game::getChunkMin(const ChunkCoord& coord) const {
         return glm::vec3(coord.x * CHUNK_SIZE * gl3::VOXEL_SIZE,
                          coord.y * CHUNK_SIZE * gl3::VOXEL_SIZE,
@@ -2285,11 +2280,15 @@ namespace gl3 {
         }*/
 
         const float normalSpeed = glm::max(-glm::dot(body->velocity, hitNormal), 0.0f);
-        const float impactPower = calculateImpactPower(body->mass, normalSpeed);
 
-        if (impactPower > 0.0f) {
-            createCraterAtPosition(hitPos, impactPower, body->radius);
-        }
+        createCraterAtPosition(
+                hitPos,
+                hitNormal,
+                body->mass,
+                normalSpeed,
+                body->radius
+        );
+        const float impactPower = calculateImpactPower(body->mass, normalSpeed);
 
         if(impactSpeed<500.0f)
         {
@@ -2374,36 +2373,60 @@ namespace gl3 {
     }
 
     void Game::createCraterAtPosition(const glm::vec3& worldPos,
-                                      float impactFactor,
-                                      float spellRadius)
+                                      const glm::vec3& normal,
+                                      float mass,
+                                      float normalSpeed,
+                                      float bodyRadius)
     {
-        if (!chunkManager || impactFactor <= 0.0f) return;
+        if (!chunkManager || mass <= 0.0f ||
+            bodyRadius <= 0.0f || normalSpeed < 15.0f) {
+            return;
+        }
+
+        const float intensity = glm::min(
+                std::pow(mass / 250.0f, 0.25f) *
+                std::pow(normalSpeed / 600.0f, 0.75f),
+                3.0f
+        );
 
         const float craterRadius = glm::clamp(
-                spellRadius * (0.65f + 0.55f * std::sqrt(impactFactor)),
-                0.5f * VOXEL_SIZE,
-                10.0f * VOXEL_SIZE
+                bodyRadius * (0.35f + 0.7f * intensity),
+                1.25f * VOXEL_SIZE,
+                24.0f * VOXEL_SIZE
         );
 
-        const float craterDepth = glm::clamp(
-                0.7f + 1.2f * std::pow(impactFactor, 0.65f),
-                0.7f,
-                8.0f
-        );
+        const float craterDepth = craterRadius *
+                                  glm::clamp(0.12f + 0.18f * intensity, 0.12f, 0.65f);
 
         std::vector<ChunkCoord> touched;
-        FastCraterCarver::carveCrater(
+
+        carveImpact(
                 chunkManager.get(),
                 worldPos,
+                normal,
                 craterRadius,
                 craterDepth,
-                -0.5f,
-                &touched,
-                false
+                touched
         );
 
         for (const ChunkCoord& coord : touched) {
-            markChunkModified(coord);
+            for (int x = -1; x <= 1; ++x) {
+                for (int y = -1; y <= 1; ++y) {
+                    for (int z = -1; z <= 1; ++z) {
+                        const ChunkCoord neighbor{
+                                coord.x + x,
+                                coord.y + y,
+                                coord.z + z
+                        };
+
+                        Chunk* chunk = chunkManager->getChunk(neighbor);
+                        if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+
+                        chunk->lightingDirty = true;
+                        chunkManager->markChunkDirty(neighbor);
+                    }
+                }
+            }
         }
     }
 
@@ -3580,29 +3603,67 @@ void Game::update() {
 
     updateAdaptiveChunkBudget(deltaTime);
 
-    if (frameCounter % 261 == 0) {
-        TRACY_CPU_ZONE("Game::uploadLightsToGPU()");
-        chunkRenderer->uploadMergedLightsToGPU();
-    }
-    if (frameCounter % 247 == 0) {
-        TRACY_CPU_ZONE("Game::refreshMergedLights");
+    const float elapsed = glm::max(deltaTime, 0.0f);
 
-        chunkManager->forEachChunk([&](gl3::Chunk *chunk) {
-            if (!chunk) return;
-            if (!chunk->lightingDirty) return;
+    lightingElapsed += elapsed;
+    lightIndexElapsed += elapsed;
+    dirtyQueueElapsed += elapsed;
+    chunkMaintenanceElapsed += elapsed;
+
+    if (lightingElapsed >= 4.0f) {
+        lightingElapsed = 0.0f;
+
+        bool changed = false;
+
+        chunkManager->forEachChunk([&](gl3::Chunk* chunk) {
+            if (!chunk || chunk->isCleared ||
+                !chunk->voxelData || !chunk->lightingDirty) {
+                return;
+            }
+
+            const auto previous = chunk->emissiveLights;
 
             rebuildChunkLights(chunk->coord);
             chunk->lightingDirty = false;
+
+            if (previous.size() != chunk->emissiveLights.size()) {
+                changed = true;
+                return;
+            }
+
+            for (size_t i = 0; i < previous.size(); ++i) {
+                const auto& a = previous[i];
+                const auto& b = chunk->emissiveLights[i];
+
+                if (a.id != b.id ||
+                    a.pos != b.pos ||
+                    a.color != b.color ||
+                    a.intensity != b.intensity) {
+                    changed = true;
+                    break;
+                }
+            }
         });
 
-        chunkRenderer->updateLightSpatialHash();
+        if (changed) {
+            chunkRenderer->updateLightSpatialHash();
+            chunkRenderer->uploadMergedLightsToGPU();
+            lightIndicesDirty = true;
+            emissiveBillboardsDirty = true;
+        }
     }
 
-    if (frameCounter % 211 == 0) {
-        TRACY_CPU_ZONE("Game::purgeDirtyQueue");
-        chunkManager->purgeStaleDirtyChunks([&](const ChunkCoord &coord) {
-            return shouldKeepChunkResident(coord.x, coord.y, coord.z, getCameraFront(),
-                                           RenderingRange + 2 /* padding */);
+    if (dirtyQueueElapsed >= 3.5f) {
+        dirtyQueueElapsed = 0.0f;
+
+        chunkManager->purgeStaleDirtyChunks([&](const ChunkCoord& coord) {
+            return shouldKeepChunkResident(
+                    coord.x,
+                    coord.y,
+                    coord.z,
+                    getCameraFront(),
+                    RenderingRange + 2
+            );
         });
     }
 
@@ -3653,21 +3714,30 @@ void Game::update() {
                     else if (dist > lodDistance2) lod = 2;
                     else if (dist > lodDistance1) lod = 1;
 
-                    return chunkRenderer->tryRebuildChunkMeshes(chunk, lod);
-                },
+                    const bool wasValid = chunk->gpuCache.isValid;
+                    const bool rebuilt = chunkRenderer->tryRebuildChunkMeshes(chunk, lod);
+
+                    if (rebuilt && !wasValid && chunk->gpuCache.isValid) {
+                        lightIndicesDirty = true;
+                    }
+
+                    return rebuilt;                },
                 cameraPos,
                 pv
         );
     }
 
 // per-chunk light index buffer
-    if (frameCounter % 311 == 0) {
-        TRACY_CPU_ZONE("renderChunks::buildAndUploadChunkLightIndexBuffer");
-        const int camCX = worldToChunk(cameraPos.x);
-        const int camCY = worldToChunk(cameraPos.y);
-        const int camCZ = worldToChunk(cameraPos.z);
-        const int renderRadius = RenderingRange;
-        chunkRenderer->buildAndUploadChunkLightIndexBuffer(camCX, camCY, camCZ, renderRadius);
+    if (lightIndicesDirty || lightIndexElapsed >= 0.5f) {
+        lightIndicesDirty = false;
+        lightIndexElapsed = 0.0f;
+
+        chunkRenderer->buildAndUploadChunkLightIndexBuffer(
+                worldToChunk(cameraPos.x),
+                worldToChunk(cameraPos.y),
+                worldToChunk(cameraPos.z),
+                RenderingRange
+        );
     }
 
     if (getPlayerHealth() <= 0) {
@@ -4194,7 +4264,8 @@ bool Game::shouldKeepChunkResident(
         chunkRenderer->frameCounter += 1;
 
         // Cleanup distant chunks periodically (every 60 frames)
-        if (frameCounter % 60 == 0) {
+        if (chunkMaintenanceElapsed >= 1.0f) {
+            chunkMaintenanceElapsed = 0.0f;
             TRACY_CPU_ZONE("renderChunks::cleanupDistantSlots");
             chunkManager->cleanupDistantChunks(cameraPos, cameraForward, RenderingRange);
             const glm::vec3 camFront = glm::normalize(getCameraFront());
@@ -4403,8 +4474,17 @@ bool Game::shouldKeepChunkResident(
         appendSpellBillboards(billboardRenderList);
 
         if (!billboardRenderList.empty() && !DebugMode1) {
-            sunBillboards.render(billboardRenderList, view, projection, (float)glfwGetTime(),settings.gamma,settings.brightness);
-        }
+            sunBillboards.render(
+                    billboardRenderList,
+                    view,
+                    projection,
+                    static_cast<float>(glfwGetTime()),
+                    settings.gamma,
+                    settings.brightness,
+                    cameraPos,
+                    farPlane - 5.0f * chunkDist,
+                    farPlane - chunkDist
+            );        }
     }
 
     void Game::renderAnimatedVoxels() {
@@ -5050,6 +5130,8 @@ bool Game::shouldKeepChunkResident(
         fluidShader->setFloatArray("uUVScale", uvScale.data(), 64);
 
         fluidShader->setInt("uFluidDebugMode", 0);
+        fluidShader->setFloat("uTerrainFadeStart", farPlane - 5.0f * chunkDist);
+        fluidShader->setFloat("uTerrainFadeEnd", farPlane - chunkDist);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, chunkRenderer->ssboLights);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, chunkRenderer->ssboChunkLightIdx);
@@ -5064,17 +5146,51 @@ bool Game::shouldKeepChunkResident(
         glBindVertexArray(chunkRenderer->globalFluidVAO);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, chunkRenderer->fluidIndirectBuffer);
 
-        for (uint32_t slot : visibleFluidSlots) {
-            const GLsizeiptr offset = (GLsizeiptr)slot * (GLsizeiptr)sizeof(DrawArraysIndirectCommand);
-            glDrawArraysIndirect(GL_TRIANGLES, (const void*)offset);
-        }
+        auto drawFluidChunks = [&]() {
+            for (const Chunk* chunk : visibleSlots) {
+                if (!chunk->hasFluid) continue;
 
-        fluidShader->setInt("uPass", 1); // 1 = back faces
+                const bool fading =
+                        !DebugMode1 &&
+                        chunk->lodSnapshotSlot != UINT32_MAX &&
+                        !(chunk->meshDirty && !chunk->lodOnlyDirty);
+
+                fluidShader->setUInt("uLightChunkSlot", chunk->gpuSlot);
+                fluidShader->setFloat("uTerrainVisibility", chunk->terrainFade);
+                fluidShader->setFloat("uLodFade", chunk->lodFade);
+
+                if (fading) {
+                    fluidShader->setInt("uLodMode", 1);
+
+                    const GLsizeiptr oldOffset =
+                            static_cast<GLsizeiptr>(chunk->lodSnapshotSlot) *
+                            sizeof(DrawArraysIndirectCommand);
+
+                    glDrawArraysIndirect(
+                            GL_TRIANGLES,
+                            reinterpret_cast<const void*>(oldOffset)
+                    );
+                }
+
+                fluidShader->setInt("uLodMode", fading ? 2 : 0);
+
+                const GLsizeiptr offset =
+                        static_cast<GLsizeiptr>(chunk->gpuSlot) *
+                        sizeof(DrawArraysIndirectCommand);
+
+                glDrawArraysIndirect(
+                        GL_TRIANGLES,
+                        reinterpret_cast<const void*>(offset)
+                );
+            }
+        };
+
+        drawFluidChunks();
+
+        fluidShader->setInt("uPass", 1);
         glCullFace(GL_FRONT);
-        for (uint32_t slot : visibleFluidSlots) {
-            const GLsizeiptr offset = (GLsizeiptr)slot * (GLsizeiptr)sizeof(DrawArraysIndirectCommand);
-            glDrawArraysIndirect(GL_TRIANGLES, (const void*)offset);
-        }
+
+        drawFluidChunks();
 
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glBindVertexArray(0);
@@ -6416,6 +6532,7 @@ bool Game::shouldKeepChunkResident(
                 inst.position = sumPos / float(count);
                 inst.color = sumColor / float(count);
                 inst.scale = std::sqrt((float)count) * vol.voxelSize * 0.75f;
+                inst.distanceFade = false;
                 out.push_back(inst);
             }
         }

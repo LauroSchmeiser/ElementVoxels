@@ -78,4 +78,8 @@ namespace gl3 {
         bool isValid = false;
     };
 
+    static int worldToChunk(float worldPos) {
+        const float chunkWorldSize = CHUNK_SIZE * VOXEL_SIZE;
+        return (int)std::floor(worldPos / chunkWorldSize);
+    }
 }

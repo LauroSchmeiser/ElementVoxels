@@ -94,9 +94,6 @@ namespace gl3 {
 
         bool hasSolidVoxels(const gl3::Chunk &chunk);
 
-    public:
-        static int worldToChunk(float worldPos);
-
     private:
         void markChunkModified(const ChunkCoord &coord);
 
@@ -259,7 +256,11 @@ namespace gl3 {
         std::unordered_map<uint64_t, size_t> animatedVoxelIndexMap;
         uint64_t nextAnimatedVoxelID = 1;
 
-        void createCraterAtPosition(const glm::vec3 &worldPos, float impactFactor, float spellRadius);
+        void createCraterAtPosition(const glm::vec3& worldPos,
+                                    const glm::vec3& normal,
+                                    float mass,
+                                    float normalSpeed,
+                                    float bodyRadius);
 
         void Game::onSpellCollision(gl3::VoxelPhysicsBody *body,
                                     const glm::vec3 &hitPos,
@@ -399,13 +400,16 @@ namespace gl3 {
 
         //Lighting-Variables:
         const int MAX_LIGHTS = 4; // has to match marching cubes shader
-        const float LIGHT_RADIUS = chunkDist * 20;
         uint64_t frameCounter = 29; // Frame counter for light update staggering
         std::vector<const gl3::VoxelLight *> flatEmissiveLightList;
         robin_hood::unordered_map<ChunkCoord, std::vector<VoxelLight *>, ChunkCoordHash> lightSpatialHash;
 
         std::vector<gl3::VoxelLight> mergedEmissiveLightPool;
-        static constexpr int LIGHT_UPDATE_INTERVAL = 60;
+        float lightingElapsed = 0.0f;
+        float lightIndexElapsed = 0.0f;
+        float dirtyQueueElapsed = 0.0f;
+        float chunkMaintenanceElapsed = 0.0f;
+        bool lightIndicesDirty = true;
 
         //std::unique_ptr<SpellPhysicsManager> spellPhysics;
         std::unique_ptr<VoxelPhysicsManager> voxelPhysics;
