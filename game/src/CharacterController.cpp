@@ -390,11 +390,11 @@ namespace gl3 {
     }
 
     glm::vec3 CharacterController::getCameraPosition() const {
-        glm::vec3 up = getMovementUpDirection();
+        const glm::vec3 up = state.isSurfaceAdhered
+                             ? getUpDirection()
+                             : getMovementUpDirection();
 
-        float eyeOffset = getEyeHeight();
-
-        return state.position + up * eyeOffset;
+        return state.position + up * getEyeHeight();
     }
 
     void CharacterController::resolveCollisions() {
@@ -542,20 +542,26 @@ namespace gl3 {
             moveUp = glm::vec3(0.0f, 1.0f, 0.0f);
         }
 
-        glm::vec3 forward = cameraForward - moveUp * glm::dot(cameraForward, moveUp);
+        glm::vec3 right = cameraRight - moveUp * glm::dot(cameraRight, moveUp);
 
-        if (glm::length(forward) > epsilon) {
-            forward = glm::normalize(forward);
+        if (glm::length(right) > epsilon) {
+            right = glm::normalize(right);
         } else {
-            glm::vec3 reference =
-                    std::abs(moveUp.y) < 0.99f
-                    ? glm::vec3(0.0f, 1.0f, 0.0f)
-                    : glm::vec3(1.0f, 0.0f, 0.0f);
+            glm::vec3 forward = cameraForward - moveUp * glm::dot(cameraForward, moveUp);
 
-            forward = glm::normalize(glm::cross(reference, moveUp));
+            if (glm::length(forward) > epsilon) {
+                forward = glm::normalize(forward);
+            } else {
+                glm::vec3 reference = std::abs(moveUp.y) < 0.99f
+                                      ? glm::vec3(0, 1, 0)
+                                      : glm::vec3(1, 0, 0);
+                forward = glm::normalize(glm::cross(reference, moveUp));
+            }
+
+            right = glm::normalize(glm::cross(forward, moveUp));
         }
 
-        glm::vec3 right = glm::normalize(glm::cross(forward, moveUp));
+        glm::vec3 forward = glm::normalize(glm::cross(moveUp, right));
 
         glm::vec3 wishDir =
                 forward * moveInput.z +
@@ -1085,7 +1091,12 @@ namespace gl3 {
 
             if (glm::dot(n, up) >= settings.minGroundNormalDot) {
                 float surfaceError = std::abs(distToSurface);
-                if (surfaceError < std::abs(bestDist)) {
+                float bestSurfaceError = found
+                                         ? std::abs(sampleDensityAtWorld(chunkManager, bestPoint) - radius)
+                                         : std::numeric_limits<float>::infinity();
+
+                if (!found || surfaceError < bestSurfaceError ||
+                    (surfaceError == bestSurfaceError && depth < bestDist)) {
                     bestDist = depth;
                     bestPoint = samplePos;
                     bestNormal = n;
@@ -1134,7 +1145,7 @@ namespace gl3 {
         state.airSlamAvailable = true;
 
         settings.gravityDir = -n;
-        state.currentUp = n;
+        //state.currentUp = n;
 
         float vn = glm::dot(state.velocity, n);
         if (vn < 0.0f) {

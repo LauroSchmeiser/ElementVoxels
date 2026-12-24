@@ -42,6 +42,7 @@
 #include "physics/MaterialCollisionPolicy.h"
 #include "Sounds/SoundManager.h"
 #include "ui/SkillTreeUI.h"
+#include "ui/SpellcraftUI.h"
 
 #undef NEAR
 #undef FAR
@@ -418,6 +419,7 @@ namespace gl3 {
         ////Camera-Variables:
         glm::vec3 cameraPos = glm::vec3(0.0f, 0.0f, 50.0f);
         glm::vec2 cameraRotation = glm::vec2(-90.0f, 0.0f); // pitch, yaw
+        float smoothedFovSpeed = 0.0f;
 
 
         ////Rendering-Variables:
@@ -852,6 +854,8 @@ namespace gl3 {
         const int kMaxCalcPerFrame = 200;
         float smoothedFrameTimeMs = 13.3f;
 
+        SpellcraftLoadout spellcraftLoadout{};
+
     public:
         SkillTreeUI getSkillTree();
 
@@ -956,6 +960,10 @@ namespace gl3 {
         void recomputeSpellDerivedStats(SpellPreset &p);
 
         SpellPreset &getSpellPreset(int i) { return spellPresets[i]; }
+
+        SpellcraftLoadout& getSpellcraftLoadout() {
+            return spellcraftLoadout;
+        }
 
         void initCompositeFBO();
 

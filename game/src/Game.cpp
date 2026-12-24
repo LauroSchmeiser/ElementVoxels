@@ -700,6 +700,13 @@ namespace gl3 {
     void Game::updateGameplayFrame() {
         updateDeltaTime();
 
+        const float targetFovSpeed = characterController
+                                     ? glm::length(characterController->getVelocity())
+                                     : 0.0f;
+
+        const float blend = 1.0f - std::exp(-deltaTime / 0.4f);
+        smoothedFovSpeed += (targetFovSpeed - smoothedFovSpeed) * blend;
+
         spellSystem->update(deltaTime);
 
         glfwPollEvents();
@@ -2663,7 +2670,7 @@ namespace gl3 {
                                 GLFW_KEY_W, GLFW_KEY_UP, GLFW_KEY_S, GLFW_KEY_DOWN,
                                 GLFW_KEY_A, GLFW_KEY_LEFT, GLFW_KEY_D, GLFW_KEY_RIGHT,
                                 GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_LEFT_CONTROL,
-                                GLFW_KEY_TAB, GLFW_KEY_ESCAPE,GLFW_KEY_E,GLFW_KEY_R,GLFW_KEY_F,
+                                GLFW_KEY_TAB, GLFW_KEY_ESCAPE,GLFW_KEY_E,GLFW_KEY_R,GLFW_KEY_F,GLFW_KEY_G,
                                 GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_4, GLFW_KEY_5, GLFW_KEY_6,
                                 GLFW_KEY_T, GLFW_KEY_Q, GLFW_KEY_I,GLFW_KEY_X,GLFW_KEY_C
                         });
@@ -2694,6 +2701,8 @@ namespace gl3 {
         actions.addAction("CastSphere", {GLFW_KEY_F});
         actions.addAction("CastFleshSphere", {GLFW_KEY_X});
         actions.addAction("CastFireSphere", {GLFW_KEY_I});
+        actions.addAction("CastWaterSphere", {GLFW_KEY_G});
+
 
         actions.addAction("Teleport", {GLFW_KEY_1});
         actions.addAction("ConvertToFluid", {GLFW_KEY_2});
@@ -3684,7 +3693,7 @@ void Game::update() {
 
         const glm::mat4 projection = glm::perspective(
                 glm::radians(
-                        (45.0f * (1.0f + speed / (characterController->settings.terminalVelocity / 4.0f)))
+                        (45.0f * (1.0f + smoothedFovSpeed / (characterController->settings.terminalVelocity / 4.0f)))
                         * settings.fov
                 ),
                 aspect,
@@ -3882,6 +3891,21 @@ void Game::update() {
         if (spellSystem)
             spellSystem->castSphere(spellCenter, spellRadius, activeSpellMat, spellStrength, getCameraFront(),
                                     VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}),
+                                    mod.materialCost);
+    }
+
+    if (actions["CastWaterSphere"].wasJustReleased) {
+        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
+        RayCastResult hit = rayCastFromCamera(5.0f * mod.range);
+        glm::vec3 spellCenter = hit.hit ? hit.hitPosition
+                                        : (cameraPos + getCameraFront() * 35.0f * mod.range);
+
+        float spellRadius = 4.0f * VOXEL_SIZE * mod.radius;
+        float spellStrength = 3.0f;
+
+        if (spellSystem)
+            spellSystem->castSphere(spellCenter, spellRadius, activeSpellMat, spellStrength, getCameraFront(),
+                                    VOXEL_SIZE * CHUNK_SIZE * 5, makeVoxelTypeMask({3}),
                                     mod.materialCost);
     }
 
@@ -4213,7 +4237,7 @@ bool Game::shouldKeepChunkResident(
     {
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
     } else
     {
         projection = glm::perspective(glm::radians(45.0f*settings.fov), aspect, nearPlane, farPlane);
@@ -4255,7 +4279,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float)windowWidth : (float)windowWidth / (float)windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -4507,7 +4531,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float) windowWidth / 1.0f : (float) windowWidth / (float) windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -4649,7 +4673,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float) windowWidth / 1.0f : (float) windowWidth / (float) windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -4791,7 +4815,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float)windowWidth : (float)windowWidth / (float)windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -4904,7 +4928,7 @@ bool Game::shouldKeepChunkResident(
 
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = characterController->getUpDirection();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -5019,7 +5043,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float)windowWidth : (float)windowWidth / (float)windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
 
@@ -5087,7 +5111,7 @@ bool Game::shouldKeepChunkResident(
         float aspect = (windowHeight == 0) ? (float)windowWidth : (float)windowWidth / (float)windowHeight;
         glm::vec3 velocity = characterController->getVelocity();
         float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
         glm::mat4 pv = projection * view;
@@ -6099,7 +6123,7 @@ bool Game::shouldKeepChunkResident(
         speedLinesShader->setFloat("uTime", (float)glfwGetTime());
 
         float aspect = (float)windowWidth / (float)windowHeight;
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(speed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
+        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
         glm::vec3 camUp = getCameraUp();
         glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
 
@@ -6335,7 +6359,7 @@ bool Game::shouldKeepChunkResident(
 
         const float cameraSpeed = glm::length(characterController->getVelocity());
         const float fov = 45.0f *
-                          (1.0f + cameraSpeed / (characterController->settings.terminalVelocity / 4.0f)) *
+                          (1.0f + smoothedFovSpeed / (characterController->settings.terminalVelocity / 4.0f)) *
                           settings.fov;
 
         const glm::mat4 projection =
