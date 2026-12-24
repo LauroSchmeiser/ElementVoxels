@@ -7,6 +7,7 @@
 namespace gl3 {
 
     void GameplayScene::onEnter(Game& game) {
+        game.resetGameplayClock();
         glfwSetInputMode(game.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
         escWasDown = false;
         game.setPaused(false);

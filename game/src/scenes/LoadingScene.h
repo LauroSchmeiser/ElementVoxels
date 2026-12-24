@@ -15,6 +15,7 @@ namespace gl3 {
 
     private:
         float progress = 0.0f;
+        float displayedProgress = 0.0f;
         SpellcraftUI spellcraftUI;
     };
 

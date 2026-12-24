@@ -3,13 +3,14 @@
 #include <vector>
 #include <cstring>
 
-// stb_image
 #include "../../../extern/stb_image.h"
 #include "../../../extern/stb_image_resize2.h"
 #include <glad/glad.h>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
 
 namespace gl3 {
-
     static void fillSolidRGBA(std::vector<unsigned char>& out, int w, int h,
                               unsigned char r, unsigned char g, unsigned char b, unsigned char a)
     {
@@ -255,4 +256,226 @@ namespace gl3 {
         return ok != 0;
     }
 
-} // namespace gl3
+
+    void MaterialSystem::beginAsyncTextureLoading(
+            const MaterialPaths& albedoPaths,
+            const MaterialPaths& normalPaths,
+            const MaterialPaths& roughPaths,
+            const MaterialPaths& aoPaths,
+            const MaterialPaths& heightPaths
+    ) {
+        if (asyncLayer.valid()) {
+            throw std::logic_error("Material loading is already in progress");
+        }
+
+        destroy();
+
+        width = 1024;
+        height = 1024;
+        layerCount = kMaxMaterials;
+
+        asyncPaths = {
+                albedoPaths,
+                normalPaths,
+                roughPaths,
+                aoPaths,
+                heightPaths
+        };
+
+        asyncMap = 0;
+        asyncLayerIndex = 0;
+        asyncMipmap = 0;
+
+        albedoArrayTex = createArrayTexRGBA8(width, height, layerCount);
+        normalArrayTex = createArrayTexRGBA8(width, height, layerCount);
+        roughArrayTex = createArrayTexRGBA8(width, height, layerCount);
+        aoArrayTex = createArrayTexRGBA8(width, height, layerCount);
+        heightArrayTex = createArrayTexRGBA8(width, height, layerCount);
+
+        startNextTextureLayer();
+    }
+
+    void MaterialSystem::startNextTextureLayer() {
+        const std::string sourcePath = asyncPaths[asyncMap][asyncLayerIndex];
+        const int map = asyncMap;
+        const int targetWidth = width;
+        const int targetHeight = height;
+
+        asyncLayer = std::async(
+                std::launch::async,
+                [sourcePath, map, targetWidth, targetHeight]() {
+                    stbi_set_flip_vertically_on_load_thread(true);
+
+                    auto fallback = [map, targetWidth, targetHeight]() {
+                        std::vector<unsigned char> pixels;
+
+                        switch (map) {
+                            case 0:
+                                fillSolidRGBA(
+                                        pixels, targetWidth, targetHeight,
+                                        255, 0, 255, 255
+                                );
+                                break;
+                            case 1:
+                                fillSolidRGBA(
+                                        pixels, targetWidth, targetHeight,
+                                        128, 128, 255, 255
+                                );
+                                break;
+                            case 2:
+                            case 3:
+                                fillSolidRGBA(
+                                        pixels, targetWidth, targetHeight,
+                                        255, 255, 255, 255
+                                );
+                                break;
+                            default:
+                                fillSolidRGBA(
+                                        pixels, targetWidth, targetHeight,
+                                        128, 128, 128, 255
+                                );
+                                break;
+                        }
+
+                        return pixels;
+                    };
+
+                    if (sourcePath.empty()) {
+                        return fallback();
+                    }
+
+                    MaterialSystem helpers;
+                    const std::string cachedPath =
+                            helpers.buildResizedCachePath(
+                                    sourcePath, targetWidth, targetHeight
+                            );
+
+                    int imageWidth = 0;
+                    int imageHeight = 0;
+                    int channels = 0;
+                    bool loadedFromCache = false;
+
+                    using ImagePtr = std::unique_ptr<unsigned char, decltype(&stbi_image_free)>;
+
+                    ImagePtr image(nullptr, stbi_image_free);
+
+                    if (helpers.fileExists(cachedPath) &&
+                        isCacheUpToDate(sourcePath, cachedPath)) {
+                        image.reset(stbi_load(
+                                cachedPath.c_str(),
+                                &imageWidth,
+                                &imageHeight,
+                                &channels,
+                                4
+                        ));
+
+                        if (image &&
+                            imageWidth == targetWidth &&
+                            imageHeight == targetHeight) {
+                            loadedFromCache = true;
+                        } else {
+                            image.reset();
+                        }
+                    }
+
+                    if (!image) {
+                        image.reset(stbi_load(
+                                sourcePath.c_str(),
+                                &imageWidth,
+                                &imageHeight,
+                                &channels,
+                                4
+                        ));
+
+                        if (!image) {
+                            std::cerr << "MaterialSystem: failed to load "
+                                      << sourcePath << "; using fallback\n";
+                            return fallback();
+                        }
+                    }
+
+                    std::vector<unsigned char> pixels;
+
+                    if (imageWidth == targetWidth && imageHeight == targetHeight) {
+                        const std::size_t byteCount =
+                                std::size_t(targetWidth) * std::size_t(targetHeight) * 4;
+
+                        pixels.assign(image.get(), image.get() + byteCount);
+                    } else {
+                        pixels = helpers.resizeToRGBA(
+                                image.get(),
+                                imageWidth,
+                                imageHeight,
+                                targetWidth,
+                                targetHeight
+                        );
+                    }
+
+                    if (!loadedFromCache &&
+                        !helpers.saveRGBA8PNG(
+                                cachedPath, targetWidth, targetHeight, pixels.data()
+                        )) {
+                        std::cerr << "MaterialSystem: failed to save cache "
+                                  << cachedPath << '\n';
+                    }
+
+                    return pixels;
+                }
+        );
+    }
+
+    bool MaterialSystem::tickAsyncTextureLoading() {
+        const GLuint textures[] = {
+                albedoArrayTex,
+                normalArrayTex,
+                roughArrayTex,
+                aoArrayTex,
+                heightArrayTex
+        };
+
+        if (asyncMap < 5) {
+            if (!asyncLayer.valid()) {
+                throw std::logic_error("Material loading has not been started");
+            }
+
+            if (asyncLayer.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+                return false;
+            }
+
+            std::vector<unsigned char> pixels = asyncLayer.get();
+
+            uploadLayerRGBA8(
+                    textures[asyncMap],
+                    width,
+                    height,
+                    asyncLayerIndex,
+                    pixels.data()
+            );
+
+            ++asyncLayerIndex;
+
+            if (asyncLayerIndex == layerCount) {
+                asyncLayerIndex = 0;
+                ++asyncMap;
+            }
+
+            if (asyncMap < 5) {
+                startNextTextureLayer();
+            }
+
+            return false;
+        }
+
+        if (asyncMipmap < 5) {
+            glBindTexture(GL_TEXTURE_2D_ARRAY, textures[asyncMipmap]);
+            glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+
+            ++asyncMipmap;
+            return false;
+        }
+
+        return true;
+    }
+}

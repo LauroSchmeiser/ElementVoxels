@@ -216,6 +216,13 @@ namespace gl3 {
 
 
     Game::~Game() {
+        if (preloadMeshFence) {
+            glDeleteSync(preloadMeshFence);
+            preloadMeshFence = nullptr;
+        }
+        if (worldGeneration.valid()) {
+            worldGeneration.wait();
+        }
         imguiLayer.shutdown();
 
         spellHeatTrailShader.reset();
@@ -391,9 +398,7 @@ namespace gl3 {
         roughPaths[19] = gl3::resolveAssetPath("textures/lava_Roughness.jpg").string();
         heightPaths[19] = gl3::resolveAssetPath("textures/lava_Displacement.jpg").string();
 
-
-        // Build all arrays with fallback for empty entries
-        materials.initAllTextureArraysFromFiles(
+        materials.beginAsyncTextureLoading(
                 albedoPaths, normalPaths, roughPaths, aoPaths, heightPaths
         );
 
@@ -852,6 +857,25 @@ namespace gl3 {
 
     void gl3::Game::beginGameplayPreload(bool newRun)
     {
+        if (worldGeneration.valid()) {
+            worldGeneration.wait();
+            if (preloadMeshFence) {
+                glDeleteSync(preloadMeshFence);
+                preloadMeshFence = nullptr;
+            }
+
+            preloadMeshChunks.clear();
+            preloadMeshIndex = 0;
+
+            try {
+                worldGeneration.get();
+            } catch (const std::exception& e) {
+                std::cerr << "Previous world generation failed: " << e.what() << '\n';
+            } catch (...) {
+                std::cerr << "Previous world generation failed with an unknown error\n";
+            }
+        }
+
         doNewRun = newRun;
 
         mainDispatcher.bumpEpochAndClear();
@@ -914,10 +938,35 @@ namespace gl3 {
 
             case PreloadStage::Boot_Materials:
                 preloadStageName = "Loading materials...";
-                fillMaterialTable();
-                initMaterialRules();
-                preloadStage = PreloadStage::Boot_Assets;
-                return 0.40f;
+
+                try {
+                    fillMaterialTable();
+                    initMaterialRules();
+                    preloadStage = PreloadStage::Boot_MaterialsWaiting;
+                } catch (const std::exception& e) {
+                    std::cerr << "Material loading failed: " << e.what() << '\n';
+                    preloadStageName = "Material loading failed; check the log.";
+                    preloadStage = PreloadStage::Boot_MaterialsFailed;
+                }
+
+                return 0.30f;
+
+            case PreloadStage::Boot_MaterialsWaiting:
+                try {
+                    if (materials.tickAsyncTextureLoading()) {
+                        preloadStage = PreloadStage::Boot_Assets;
+                        return 0.40f;
+                    }
+                } catch (const std::exception& e) {
+                    std::cerr << "Material loading failed: " << e.what() << '\n';
+                    preloadStageName = "Material loading failed; check the log.";
+                    preloadStage = PreloadStage::Boot_MaterialsFailed;
+                }
+
+                return 0.30f;
+
+            case PreloadStage::Boot_MaterialsFailed:
+                return 0.30f;
 
             case PreloadStage::Boot_Assets:
                 preloadStageName = "Loading assets...";
@@ -968,9 +1017,50 @@ namespace gl3 {
 
             case PreloadStage::Run_World:
                 preloadStageName = "Generating world...";
-                generateChunks();
-                preloadStage = PreloadStage::Run_Camera;
-                return 0.88f;
+
+                try {
+                    chunkRenderer->clearLightCaches();
+                    chunkManager->clearAll();
+
+                    worldGeneration = std::async(
+                            std::launch::async,
+                            [this]() {
+                                return generateChunks();
+                            }
+                    );
+
+                    preloadStage = PreloadStage::Run_WorldWaiting;
+                } catch (const std::exception& e) {
+                    std::cerr << "Could not start world generation: " << e.what() << '\n';
+                    preloadStageName = "World generation failed; check the log.";
+                    preloadStage = PreloadStage::Run_WorldFailed;
+                }
+
+                return 0.80f;
+
+            case PreloadStage::Run_WorldWaiting:
+                if (worldGeneration.wait_for(std::chrono::seconds(0)) !=
+                    std::future_status::ready) {
+                    return 0.80f;
+                }
+
+                try {
+                    cameraPos = worldGeneration.get();
+                    characterController->setPosition(cameraPos);
+                    preloadStage = PreloadStage::Run_Camera;
+                    return 0.88f;
+                } catch (const std::exception& e) {
+                    std::cerr << "World generation failed: " << e.what() << '\n';
+                } catch (...) {
+                    std::cerr << "World generation failed with an unknown error\n";
+                }
+
+                preloadStageName = "World generation failed; check the log.";
+                preloadStage = PreloadStage::Run_WorldFailed;
+                return 0.80f;
+
+            case PreloadStage::Run_WorldFailed:
+                return 0.80f;
 
             case PreloadStage::Run_Camera:
                 preloadStageName = "Setting up camera...";
@@ -981,28 +1071,148 @@ namespace gl3 {
 
             case PreloadStage::Run_Lighting:
             {
-                preloadStageName = "Building meshes & lighting...";
+                preloadStageName = "Preparing lighting...";
+
                 emissiveBillboards.clear();
 
-                chunkManager->forEachChunk([&](gl3::Chunk* chunk) {
-                    if (!chunk) return;
-                    if (!chunk->lightingDirty) return;
-                    rebuildChunkLights(chunk->coord);   // fills chunk->emissiveLights
-                    chunk->lightingDirty = false;
-                });
-                // 1) Keep merged light pool fresh
                 chunkRenderer->updateLightSpatialHash();
                 chunkRenderer->uploadMergedLightsToGPU();
+                chunkRenderer->collectMergedEmissiveBillboards(emissiveBillboards);
 
-                // 3) Rebuild light-index buffer for current camera neighborhood
-                chunkRenderer->buildAndUploadChunkLightIndexBuffer(
-                        worldToChunk(cameraPos.x),
-                        worldToChunk(cameraPos.y),
-                        worldToChunk(cameraPos.z),
-                        RenderingRange
+                preloadMeshChunks.clear();
+                preloadMeshIndex = 0;
+
+                constexpr int radius = 2;
+
+                const int playerCX = worldToChunk(cameraPos.x);
+                const int playerCY = worldToChunk(cameraPos.y);
+                const int playerCZ = worldToChunk(cameraPos.z);
+
+                chunkManager->forEachChunk([&](Chunk* chunk) {
+                    if (!chunk || chunk->isCleared || !chunk->voxelData) {
+                        return;
+                    }
+
+                    const ChunkCoord& c = chunk->coord;
+
+                    if (std::abs(c.x - playerCX) <= radius &&
+                        std::abs(c.y - playerCY) <= radius &&
+                        std::abs(c.z - playerCZ) <= radius) {
+                        preloadMeshChunks.push_back(c);
+                    }
+                });
+
+                const float chunkSize = CHUNK_SIZE * VOXEL_SIZE;
+
+                auto distanceSquared = [&](const ChunkCoord& c) {
+                    const glm::vec3 center =
+                            (glm::vec3(c.x, c.y, c.z) + glm::vec3(0.5f)) * chunkSize;
+
+                    const glm::vec3 offset = center - cameraPos;
+                    return glm::dot(offset, offset);
+                };
+
+                std::sort(
+                        preloadMeshChunks.begin(),
+                        preloadMeshChunks.end(),
+                        [&](const ChunkCoord& a, const ChunkCoord& b) {
+                            return distanceSquared(a) < distanceSquared(b);
+                        }
                 );
 
-                chunkRenderer->collectMergedEmissiveBillboards(emissiveBillboards);
+                preloadStage = PreloadStage::Run_SpawnMeshes;
+                return 0.92f;
+            }
+
+            case PreloadStage::Run_SpawnMeshes:
+            {
+                preloadStageName = "Preparing nearby terrain...";
+
+                try {
+                    if (preloadMeshIndex < preloadMeshChunks.size()) {
+                        const ChunkCoord coord = preloadMeshChunks[preloadMeshIndex];
+                        Chunk* chunk = chunkManager->getChunk(coord);
+
+                        if (!chunk || chunk->isCleared || !chunk->voxelData) {
+                            ++preloadMeshIndex;
+                            return 0.94f;
+                        }
+
+                        if (chunk->gpuSlot == FixedGridChunkManager::INVALID_GPU_SLOT) {
+                            if (chunkManager->allocateGpuSlot(coord, cameraPos) ==
+                                FixedGridChunkManager::INVALID_GPU_SLOT) {
+                                throw std::runtime_error(
+                                        "No GPU slot available for spawn terrain"
+                                );
+                            }
+                        }
+
+                        const glm::vec3 center =
+                                chunkManager->getChunkMin(coord) +
+                                glm::vec3(CHUNK_SIZE * VOXEL_SIZE * 0.5f);
+
+                        const float distance = glm::distance(center, cameraPos);
+
+                        int lod = 0;
+                        if (distance > lodDistance3) lod = 3;
+                        else if (distance > lodDistance2) lod = 2;
+                        else if (distance > lodDistance1) lod = 1;
+
+                        if (!chunkRenderer->tryRebuildChunkMeshes(chunk, lod)) {
+                            return 0.94f;
+                        }
+
+                        chunk->terrainFade = 1.0f;
+                        ++preloadMeshIndex;
+                        return 0.94f;
+                    }
+
+                    chunkManager->purgeStaleDirtyChunks([&](const ChunkCoord& coord) {
+                        Chunk* chunk = chunkManager->getChunk(coord);
+                        return !chunk || chunk->meshDirty || !chunk->gpuCache.isValid;
+                    });
+
+                    chunkRenderer->buildAndUploadChunkLightIndexBuffer(
+                            worldToChunk(cameraPos.x),
+                            worldToChunk(cameraPos.y),
+                            worldToChunk(cameraPos.z),
+                            RenderingRange
+                    );
+
+                    preloadMeshFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+                    if (!preloadMeshFence) {
+                        throw std::runtime_error("Could not create spawn terrain fence");
+                    }
+
+                    glFlush();
+                    preloadStage = PreloadStage::Run_SpawnMeshesWaiting;
+                    return 0.98f;
+                } catch (const std::exception& e) {
+                    std::cerr << "Spawn terrain preparation failed: " << e.what() << '\n';
+                    preloadStageName = "Terrain preparation failed; check the log.";
+                    preloadStage = PreloadStage::Run_WorldFailed;
+                    return 0.94f;
+                }
+            }
+
+            case PreloadStage::Run_SpawnMeshesWaiting:
+            {
+                const GLenum result = glClientWaitSync(preloadMeshFence, 0, 0);
+
+                if (result == GL_TIMEOUT_EXPIRED) {
+                    return 0.98f;
+                }
+
+                glDeleteSync(preloadMeshFence);
+                preloadMeshFence = nullptr;
+
+                if (result == GL_WAIT_FAILED) {
+                    std::cerr << "Spawn terrain GPU fence failed\n";
+                    preloadStageName = "Terrain preparation failed; check the log.";
+                    preloadStage = PreloadStage::Run_WorldFailed;
+                    return 0.94f;
+                }
 
                 preloadStage = PreloadStage::Done;
                 return 0.99f;
@@ -1028,14 +1238,17 @@ namespace gl3 {
     void Game::setPaused(bool p)
     {
         if (paused == p) return;
+
         paused = p;
+        deltaTime = 0.0f;
+        lastFrameTime = static_cast<float>(glfwGetTime());
+        hasPreviousMousePos = false;
 
         if (paused) {
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-            hasPreviousMousePos = false;
         } else {
+            pauseSubmenu = PauseSubmenu::Main;
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-            hasPreviousMousePos = false;
         }
     }
 
@@ -1161,7 +1374,17 @@ namespace gl3 {
             const ImVec2 center(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
 
             ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-            ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_Always);
+            if (pauseSubmenu == PauseSubmenu::Spellcraft) {
+                ImGui::SetNextWindowSize(
+                        ImVec2(
+                                std::min(1000.0f, io.DisplaySize.x * 0.96f),
+                                std::min(800.0f, io.DisplaySize.y * 0.96f)
+                        ),
+                        ImGuiCond_Always
+                );
+            } else {
+                ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_Always);
+            }
 
             ImGuiWindowFlags flags =
                     ImGuiWindowFlags_NoResize |
@@ -1225,6 +1448,16 @@ namespace gl3 {
 
                     ImGui::Spacing();
                     ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
+
+                    if (ImGui::Button("Spellcraft", btnSize)) {
+                        g_SoundManager.playSound(
+                                SoundID::ButtonClick, 1.0f, 1.0f, true, true, 4
+                        );
+                        pauseSubmenu = PauseSubmenu::Spellcraft;
+                    }
+
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
                     if (ImGui::Button("Back to Main Menu", btnSize)) {
                         g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
                         setPaused(false);
@@ -1252,6 +1485,35 @@ namespace gl3 {
                 else if(pauseSubmenu == PauseSubmenu::SkillTree)
                 {
                     skillTree.Draw();
+                }
+                else if (pauseSubmenu == PauseSubmenu::Spellcraft)
+                {
+                    ImGui::SetWindowFontScale(1.35f);
+
+                    ImGui::TextUnformatted("SPELLCRAFT");
+                    ImGui::TextWrapped("Configure your three spells.");
+                    ImGui::TextDisabled(
+                            "Visual prototype: choices and stats do not affect gameplay yet."
+                    );
+                    ImGui::Separator();
+
+                    const float footerHeight =
+                            ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+
+                    pauseSpellcraftUI.draw(
+                            getSpellcraftLoadout(),
+                            std::max(
+                                    260.0f,
+                                    ImGui::GetContentRegionAvail().y - footerHeight
+                            )
+                    );
+
+                    if (ImGui::Button("Back", ImVec2(140.0f, 0.0f))) {
+                        g_SoundManager.playSound(SoundID::MenuClose, 1.0f, 1.0f);
+                        pauseSubmenu = PauseSubmenu::Main;
+                    }
+
+                    ImGui::SetWindowFontScale(1.0f);
                 }
                 else // Settings submenu
                 {
@@ -2789,9 +3051,7 @@ namespace gl3 {
         }
     }
 
-
-
-    void Game:: generateChunks() {
+    glm::vec3 Game::generateChunks() {
         TRACY_CPU_ZONE("Game::generateChunks");
         int FilledChunks = 0;
         std::mt19937 rng(std::random_device{}());
@@ -2809,11 +3069,6 @@ namespace gl3 {
         std::uniform_real_distribution<float> waterDistColorB(0.5f, 1.0f);
 
         std::vector<WorldPlanet> worldPlanets;
-
-        //clear old data:
-        chunkRenderer->clearLightCaches();
-        chunkManager->clearAll();
-
 
         // Create solid planets (type 1)
         int planetCount = 7*WORLD_RADIUS_CHUNKS;
@@ -2849,8 +3104,7 @@ namespace gl3 {
 
         //p.material=0;
         worldPlanets.push_back(p);
-        cameraPos=p.worldPos+glm::vec3(0,VOXEL_SIZE,0);
-        characterController->setPosition(cameraPos);
+        const glm::vec3 spawnPosition = p.worldPos + glm::vec3(0, VOXEL_SIZE, 0);
         for (int i = 0; i < planetCount; ++i) {
             WorldPlanet p;
             p.worldPos = glm::vec3(distPos(rng), distPos(rng), distPos(rng));
@@ -3026,6 +3280,14 @@ namespace gl3 {
         std::cout << "Generated " << worldPlanets.size() << " planets\n";
         std::cout << "Touched " << FilledChunks << " chunks\n";
         std::cout << "Created " << solidVoxels << " solid voxels\n";
+
+        chunkManager->forEachChunk([this](Chunk* chunk) {
+            if (chunk && !chunk->isCleared && chunk->voxelData && chunk->lightingDirty) {
+                rebuildChunkLights(chunk->coord);
+            }
+        });
+
+        return spawnPosition;
     }
 
     void Game::setupImpactEffects()

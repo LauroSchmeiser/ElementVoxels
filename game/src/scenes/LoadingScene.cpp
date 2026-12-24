@@ -6,11 +6,14 @@
 
 #include <imgui.h>
 #include <GLFW/glfw3.h>
+#include <chrono>
+#include <iostream>
 
 namespace gl3 {
 
     void LoadingScene::onEnter(Game& game) {
         progress = 0.0f;
+        displayedProgress = 0.0f;
         game.beginGameplayPreload(true);
         glfwSetInputMode(game.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     }
@@ -19,7 +22,19 @@ namespace gl3 {
     }
 
     void LoadingScene::update(Game& game, float) {
+        const auto start = std::chrono::steady_clock::now();
+
         progress = game.tickGameplayPreload();
+
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start
+        );
+
+        if (elapsed.count() > 8) {
+            std::cout << "Loading stage: "
+                      << game.getGameplayPreloadStageName()
+                      << " took " << elapsed.count() << " ms\n";
+        }
 
         if (glfwGetInputMode(game.getWindow(), GLFW_CURSOR) != GLFW_CURSOR_NORMAL) {
             glfwSetInputMode(game.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -39,6 +54,9 @@ namespace gl3 {
         glDepthFunc(GL_LESS);
 
         game.imguiLayer.beginFrame();
+
+        const float blend = std::min(1.0f, ImGui::GetIO().DeltaTime * 4.0f);
+        displayedProgress += (progress - displayedProgress) * blend;
 
         const ImVec2 display = ImGui::GetIO().DisplaySize;
         const float margin = std::min(24.0f, display.x * 0.02f);
@@ -123,7 +141,7 @@ namespace gl3 {
             );
 
             ImGui::ProgressBar(
-                    std::max(0.0f, std::min(progress, 1.0f)),
+                    std::max(0.0f, std::min(displayedProgress, 1.0f)),
                     ImVec2(barWidth, 24.0f)
             );
 

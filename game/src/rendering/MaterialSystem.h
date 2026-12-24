@@ -5,6 +5,8 @@
 #include <array>
 #include <filesystem>
 #include "../../stb_image_write.h"
+#include <future>
+#include <cstddef>
 
 namespace gl3 {
 
@@ -47,6 +49,27 @@ namespace gl3 {
         bool saveRGBA8PNG(const std::string& path, int w, int h, const unsigned char* data);
 
         void destroy();
+
+        using MaterialPaths = std::array<std::string, kMaxMaterials>;
+
+        void beginAsyncTextureLoading(
+                const MaterialPaths& albedoPaths,
+                const MaterialPaths& normalPaths,
+                const MaterialPaths& roughPaths,
+                const MaterialPaths& aoPaths,
+                const MaterialPaths& heightPaths
+        );
+
+        bool tickAsyncTextureLoading();
+
+    private:
+        void startNextTextureLayer();
+
+        std::array<MaterialPaths, 5> asyncPaths{};
+        std::future<std::vector<unsigned char>> asyncLayer;
+        int asyncMap = 0;
+        int asyncLayerIndex = 0;
+        int asyncMipmap = 0;
     };
 
 } // namespace gl3

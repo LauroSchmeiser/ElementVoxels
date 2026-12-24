@@ -43,6 +43,8 @@
 #include "Sounds/SoundManager.h"
 #include "ui/SkillTreeUI.h"
 #include "ui/SpellcraftUI.h"
+#include <future>
+#include <chrono>
 
 #undef NEAR
 #undef FAR
@@ -91,6 +93,8 @@ namespace gl3 {
         //std::unique_ptr<ChunkManager> chunkManager = std::make_unique<ChunkManager>(); // other manager (old)
         std::unique_ptr<FixedGridChunkManager> chunkManager;
         std::unique_ptr<ChunkRenderer> chunkRenderer;
+
+        SpellcraftUI pauseSpellcraftUI;
 
 
         bool hasSolidVoxels(const gl3::Chunk &chunk);
@@ -322,6 +326,7 @@ namespace gl3 {
 
         SphereMesh generateIcosphere(float radius, int subdivisions);
 
+        std::future<glm::vec3> worldGeneration;
 
         ////Debugging:
         void DisplayFPSCount();
@@ -335,7 +340,7 @@ namespace gl3 {
 
         void setupCamera();
 
-        void generateChunks();
+        glm::vec3 generateChunks();
 
         void setupVEffects();
 
@@ -543,6 +548,8 @@ namespace gl3 {
             Boot_PostProcessor,
             Boot_SSBOs,
             Boot_Materials,
+            Boot_MaterialsWaiting,
+            Boot_MaterialsFailed,
             Boot_Assets,
             Boot_VEffects,
 
@@ -552,6 +559,10 @@ namespace gl3 {
             Run_Controls,
             Run_Input,
             Run_World,
+            Run_WorldWaiting,
+            Run_WorldFailed,
+            Run_SpawnMeshes,
+            Run_SpawnMeshesWaiting,
             Run_Camera,
             Run_Lighting,
 
@@ -816,7 +827,8 @@ namespace gl3 {
         enum class PauseSubmenu {
             Main,
             Settings,
-            SkillTree
+            SkillTree,
+            Spellcraft
         };
 
         void applyMaterial9BurnAlongSegment(const glm::vec3 &from, const glm::vec3 &to, float radius);
@@ -855,6 +867,10 @@ namespace gl3 {
         float smoothedFrameTimeMs = 13.3f;
 
         SpellcraftLoadout spellcraftLoadout{};
+
+        std::vector<ChunkCoord> preloadMeshChunks;
+        std::size_t preloadMeshIndex = 0;
+        GLsync preloadMeshFence = nullptr;
 
     public:
         SkillTreeUI getSkillTree();
@@ -991,5 +1007,10 @@ namespace gl3 {
         void updateAdaptiveChunkBudget(float rawDeltaTime);
 
         void updateChunkLODs();
+
+        void resetGameplayClock() {
+            lastFrameTime = static_cast<float>(glfwGetTime());
+            deltaTime = 0.0f;
+        }
     };
 }

@@ -268,9 +268,9 @@ namespace gl3 {
                 false,
                 ImGuiWindowFlags_NoScrollbar
         );
-        ImGui::SetWindowFontScale(1.35f);
 
-        ImGui::TextDisabled("YOUR LOADOUT");
+        ImGui::SetWindowFontScale(1.35f);
+        ImGui::TextDisabled("YOUR SPELLBOOK");
 
         for (std::size_t i = 0; i < loadout.size(); ++i) {
             if (i != 0) ImGui::SameLine();
@@ -293,138 +293,246 @@ namespace gl3 {
         }
 
         SpellcraftPreset& current = loadout[selectedPreset];
-        const float statsHeight = 120.0f;
-        const float editorHeight = std::max(
-                80.0f,
+
+        const float statsHeight = 100.0f;
+        const float bookHeight = std::max(
+                160.0f,
                 ImGui::GetContentRegionAvail().y - statsHeight
         );
 
         ImGui::BeginChild(
-                "SpellcraftCategory",
-                ImVec2(0.0f, editorHeight),
+                "SpellcraftBook",
+                ImVec2(0.0f, bookHeight),
                 false,
-                selectedCategory < 0 ? ImGuiWindowFlags_NoScrollbar : 0
+                ImGuiWindowFlags_NoScrollbar
         );
 
-        if (selectedCategory < 0) {
-            ImGui::TextDisabled("SELECT A DISCIPLINE TO SHAPE THIS SPELL");
+        ImGui::SetWindowFontScale(1.35f);
 
-            const ImVec2 available = ImGui::GetContentRegionAvail();
-            const float orbit = std::max(
-                    20.0f,
-                    std::min(available.x * 0.27f, available.y * 0.30f)
+        const ImVec2 bookMin = ImGui::GetWindowPos();
+        const ImVec2 bookSize = ImGui::GetWindowSize();
+        const ImVec2 bookMax(
+                bookMin.x + bookSize.x,
+                bookMin.y + bookSize.y
+        );
+
+        const float spineX = bookMin.x + bookSize.x * 0.5f;
+        ImDrawList* bookDraw = ImGui::GetWindowDrawList();
+
+        bookDraw->AddRectFilled(
+                bookMin,
+                bookMax,
+                IM_COL32(43, 35, 38, 255),
+                10.0f
+        );
+
+        bookDraw->AddRectFilled(
+                ImVec2(bookMin.x + 5.0f, bookMin.y + 5.0f),
+                ImVec2(spineX - 2.0f, bookMax.y - 5.0f),
+                IM_COL32(72, 59, 53, 255),
+                6.0f
+        );
+
+        bookDraw->AddRectFilled(
+                ImVec2(spineX + 2.0f, bookMin.y + 5.0f),
+                ImVec2(bookMax.x - 5.0f, bookMax.y - 5.0f),
+                IM_COL32(78, 64, 56, 255),
+                6.0f
+        );
+
+        bookDraw->AddLine(
+                ImVec2(spineX, bookMin.y + 10.0f),
+                ImVec2(spineX, bookMax.y - 10.0f),
+                IM_COL32(23, 19, 22, 200),
+                3.0f
+        );
+
+        bookDraw->AddRect(
+                ImVec2(bookMin.x + 5.0f, bookMin.y + 5.0f),
+                ImVec2(bookMax.x - 5.0f, bookMax.y - 5.0f),
+                IM_COL32(178, 146, 104, 170),
+                6.0f,
+                0,
+                1.5f
+        );
+
+        zoom = std::min(1.0f, zoom + ImGui::GetIO().DeltaTime * 5.0f);
+
+        const float footerHeight = ImGui::GetFrameHeightWithSpacing();
+        const float pageHeight = std::max(
+                80.0f,
+                ImGui::GetContentRegionAvail().y - footerHeight
+        );
+
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float pageWidth = std::max(
+                1.0f,
+                (ImGui::GetContentRegionAvail().x - spacing) * 0.5f
+        );
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+
+        ImGui::BeginChild(
+                "SpellcraftSlots",
+                ImVec2(pageWidth, pageHeight),
+                false,
+                ImGuiWindowFlags_NoScrollbar
+        );
+
+        ImGui::SetWindowFontScale(1.35f);
+        ImGui::TextUnformatted("DISCIPLINES");
+
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        const float orbit = std::max(
+                20.0f,
+                std::min(available.x * 0.29f, available.y * 0.30f)
+        );
+
+        const float nodeRadius = std::max(
+                14.0f,
+                std::min(30.0f, orbit * 0.35f)
+        );
+
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 center(
+                origin.x + available.x * 0.5f,
+                origin.y + available.y * 0.48f
+        );
+
+        ImDrawList* slotsDraw = ImGui::GetWindowDrawList();
+
+        slotsDraw->AddCircle(
+                center,
+                orbit,
+                IM_COL32(204, 181, 149, 100),
+                64,
+                1.0f
+        );
+
+        slotsDraw->AddCircleFilled(
+                center,
+                nodeRadius * 0.40f,
+                IM_COL32(225, 203, 171, 120),
+                32
+        );
+
+        for (int i = 0; i < 6; ++i) {
+            const float angle =
+                    -pi * 0.5f + static_cast<float>(i) * pi / 3.0f;
+
+            const ImVec2 node(
+                    center.x + std::cos(angle) * orbit,
+                    center.y + std::sin(angle) * orbit
             );
 
-            const float nodeRadius = std::max(
-                    16.0f,
-                    std::min(32.0f, orbit * 0.35f)
+            ImGui::SetCursorScreenPos(
+                    ImVec2(node.x - nodeRadius, node.y - nodeRadius)
             );
 
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const ImVec2 center(
-                    origin.x + available.x * 0.5f,
-                    origin.y + available.y * 0.48f
+            ImGui::PushID(i);
+
+            const bool clicked = ImGui::InvisibleButton(
+                    "category",
+                    ImVec2(nodeRadius * 2.0f, nodeRadius * 2.0f)
             );
 
-            ImDrawList* draw = ImGui::GetWindowDrawList();
-            draw->AddCircle(
-                    center, orbit, IM_COL32(96, 117, 140, 95), 64, 1.0f
+            const bool hovered = ImGui::IsItemHovered();
+
+            emblem(
+                    slotsDraw,
+                    node,
+                    nodeRadius,
+                    i,
+                    hovered || selectedCategory == i
             );
-            draw->AddCircleFilled(
-                    center, nodeRadius * 0.45f, IM_COL32(178, 200, 218, 90), 32
-            );
 
-            for (int i = 0; i < 6; ++i) {
-                const float angle =
-                        -pi * 0.5f + static_cast<float>(i) * pi / 3.0f;
-
-                const ImVec2 node(
-                        center.x + std::cos(angle) * orbit,
-                        center.y + std::sin(angle) * orbit
-                );
-
-                ImGui::SetCursorScreenPos(
-                        ImVec2(node.x - nodeRadius, node.y - nodeRadius)
-                );
-
-                ImGui::PushID(i);
-
-                const bool clicked = ImGui::InvisibleButton(
-                        "category",
-                        ImVec2(nodeRadius * 2.0f, nodeRadius * 2.0f)
-                );
-
-                const bool hovered = ImGui::IsItemHovered();
-
-                emblem(draw, node, nodeRadius, i, hovered);
-
-                if (hovered) {
-                    ImGui::SetTooltip("%s", categoryNames[i]);
-                }
-
-                if (clicked) {
-                    selectedCategory = i;
-                    zoom = 0.0f;
-                }
-
-                ImGui::PopID();
-
-                const ImVec2 textSize = ImGui::CalcTextSize(categoryNames[i]);
-
-                draw->AddText(
-                        ImVec2(
-                                node.x - textSize.x * 0.5f,
-                                node.y + nodeRadius + 3.0f
-                        ),
-                        IM_COL32(196, 209, 224, 255),
-                        categoryNames[i]
-                );
+            if (hovered) {
+                ImGui::SetTooltip("%s", categoryNames[i]);
             }
-        } else {
-            if (ImGui::Button("<  ALL DISCIPLINES")) {
-                selectedCategory = -1;
-            } else {
-                const int category = selectedCategory;
-                zoom = std::min(1.0f, zoom + ImGui::GetIO().DeltaTime * 5.0f);
 
-                const float radius = 28.0f + 16.0f * zoom;
-
-                ImGui::Dummy(ImVec2(0.0f, 4.0f));
-
-                const ImVec2 pos = ImGui::GetCursorScreenPos();
-
-                emblem(
-                        ImGui::GetWindowDrawList(),
-                        ImVec2(pos.x + 48.0f, pos.y + 48.0f),
-                        radius,
-                        category,
-                        true
-                );
-
-                ImGui::Dummy(ImVec2(104.0f, 96.0f));
-                ImGui::SameLine();
-                ImGui::BeginGroup();
-
-                ImGui::TextColored(
-                        colors[category], "%s", categoryNames[category]
-                );
-
-                ImGui::PushTextWrapPos(
-                        ImGui::GetCursorPosX() +
-                        std::max(100.0f, ImGui::GetContentRegionAvail().x)
-                );
-
-                ImGui::TextWrapped("%s", categoryDescriptions[category]);
-                ImGui::PopTextWrapPos();
-
-                ImGui::EndGroup();
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
-
-                drawEditor(current, category);
+            if (clicked && selectedCategory != i) {
+                selectedCategory = i;
+                zoom = 0.0f;
             }
+
+            ImGui::PopID();
+
+            const ImVec2 textSize = ImGui::CalcTextSize(categoryNames[i]);
+
+            slotsDraw->AddText(
+                    ImVec2(
+                            node.x - textSize.x * 0.5f,
+                            node.y + nodeRadius + 3.0f
+                    ),
+                    IM_COL32(238, 224, 202, 255),
+                    categoryNames[i]
+            );
         }
+
+        ImGui::EndChild();
+        ImGui::SameLine();
+
+        ImGui::BeginChild(
+                "SpellcraftDetails",
+                ImVec2(0.0f, pageHeight),
+                false
+        );
+
+        ImGui::SetWindowFontScale(1.35f);
+
+        if (selectedCategory < 0) {
+            ImGui::TextUnformatted("SPELL DETAILS");
+            ImGui::Separator();
+            ImGui::TextWrapped(
+                    "Select a discipline on the left page to configure this spell."
+            );
+        } else {
+            const int category = selectedCategory;
+
+            ImGui::TextColored(
+                    colors[category],
+                    "%s",
+                    categoryNames[category]
+            );
+
+            ImGui::TextWrapped("%s", categoryDescriptions[category]);
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            drawEditor(current, category);
+        }
+
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+
+        const float buttonWidth = 100.0f;
+        const float buttonsWidth = buttonWidth * 2.0f + spacing;
+
+        ImGui::SetCursorPosX(
+                std::max(
+                        ImGui::GetCursorPosX(),
+                        ImGui::GetWindowContentRegionMax().x - buttonsWidth
+                )
+        );
+
+        ImGui::BeginDisabled(selectedCategory <= 0);
+
+        if (ImGui::Button("< Previous", ImVec2(buttonWidth, 0.0f))) {
+            --selectedCategory;
+            zoom = 0.0f;
+        }
+
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+
+        ImGui::BeginDisabled(selectedCategory >= 5);
+
+        if (ImGui::Button("Next >", ImVec2(buttonWidth, 0.0f))) {
+            ++selectedCategory;
+            zoom = 0.0f;
+        }
+
+        ImGui::EndDisabled();
 
         ImGui::EndChild();
 
@@ -433,19 +541,18 @@ namespace gl3 {
         ImGui::Separator();
         ImGui::TextDisabled("SPELL PROFILE  /  CONCEPT PREVIEW");
 
-        const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const float width = std::max(
+        const float statWidth = std::max(
                 1.0f,
                 (ImGui::GetContentRegionAvail().x - spacing * 3.0f) / 4.0f
         );
 
-        stat("MASS", preview.mass, width, IM_COL32(235, 159, 87, 255));
+        stat("MASS", preview.mass, statWidth, IM_COL32(235, 159, 87, 255));
         ImGui::SameLine();
-        stat("RADIUS", preview.radius, width, IM_COL32(102, 190, 242, 255));
+        stat("RADIUS", preview.radius, statWidth, IM_COL32(102, 190, 242, 255));
         ImGui::SameLine();
-        stat("SPEED", preview.speed, width, IM_COL32(128, 224, 190, 255));
+        stat("SPEED", preview.speed, statWidth, IM_COL32(128, 224, 190, 255));
         ImGui::SameLine();
-        stat("COST", preview.materialCost, width, IM_COL32(242, 140, 150, 255));
+        stat("COST", preview.materialCost, statWidth, IM_COL32(242, 140, 150, 255));
 
         ImGui::EndChild();
     }
