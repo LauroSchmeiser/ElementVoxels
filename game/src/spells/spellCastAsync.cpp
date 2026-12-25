@@ -135,6 +135,11 @@ namespace gl3 {
                 costScale
         );
 
+        const std::size_t copyCount =
+                std::max<std::size_t>(1, req.formations.size());
+
+        maxVoxels = std::max(maxVoxels, static_cast<int>(2 * copyCount));
+
         struct Candidate
         {
             glm::vec3 worldPos;
@@ -150,7 +155,8 @@ namespace gl3 {
 
         int typeCounts[8] = {0};
 
-        constexpr int kMinVoxelsToCast = 3;
+        const int kMinVoxelsToCast =
+                std::max(3, static_cast<int>(2 * copyCount));
 
         std::optional<uint64_t> resolvedMaterial;
         if (req.hasTargetMaterial) {
@@ -287,6 +293,11 @@ namespace gl3 {
             if ((int)candidates.size() > maxVoxels)
                 candidates.resize((size_t)maxVoxels);
 
+            if (candidates.size() < 2 * copyCount) {
+                out.debugMsg = "Not enough eligible voxels for all multicast copies";
+                return out;
+            }
+
             // Dominant type from selected set
             std::memset(typeCounts, 0, sizeof(typeCounts));
             for (auto& c : candidates)
@@ -404,29 +415,43 @@ namespace gl3 {
 
             for (size_t i = 0; i < visual.size(); ++i)
             {
-                switch (adjusted.type)
-                {
+                const std::size_t copy = i % copyCount;
+                const std::size_t sampleIndex = i / copyCount;
+                const std::size_t sampleCount =
+                        (visual.size() + copyCount - 1 - copy) / copyCount;
+
+                const FormationParams& target = req.formations.empty()
+                                                ? adjusted
+                                                : req.formations[copy];
+
+                switch (target.type) {
                     case FormationType::SPHERE:
-                        visual[i].targetPos = distSphere(i, visual.size(), adjusted);
+                        visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::PLATFORM:
-                        visual[i].targetPos = distPlatform(i, visual.size(), adjusted);
+                        visual[i].targetPos = distPlatform(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::WALL:
-                        visual[i].targetPos = distWall(i, visual.size(), adjusted);
+                        visual[i].targetPos = distWall(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::CUBE:
-                        visual[i].targetPos = distCubeSurface(i, visual.size(), adjusted);
+                        visual[i].targetPos = distCubeSurface(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::CYLINDER:
-                        visual[i].targetPos = distCylinder(i, visual.size(), adjusted);
+                        visual[i].targetPos = distCylinder(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::PYRAMID:
-                        visual[i].targetPos = distPyramid(i, visual.size(), adjusted);
+                        visual[i].targetPos = distPyramid(sampleIndex, sampleCount, target);
                         break;
+
                     case FormationType::CUSTOM_SDF:
                     default:
-                        visual[i].targetPos = distSphere(i, visual.size(), adjusted);
+                        visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
                         break;
                 }
 
@@ -486,6 +511,7 @@ namespace gl3 {
 
             out.ok = true;
             out.spell = spell;
+            out.formations = req.formations;
             out.visualVoxels = std::move(visual);
             out.craterStamps = std::move(stamps);
             out.touchedChunks = std::move(touched);

@@ -29,6 +29,7 @@ namespace gl3 {
         float strength = 1.0f;
         float materialCostScale = 1.0f;
         FormationParams baseFormationParams;
+        std::vector<FormationParams> formations;
         bool preserveFormation = false;
 
         // --- Physics snapshot (captured on main thread at cast time) ---
@@ -55,6 +56,7 @@ namespace gl3 {
         std::string debugMsg;
 
         SpellEffect spell;
+        std::vector<FormationParams> formations;
         std::vector<AnimatedVoxel> visualVoxels;
 
         std::vector<CraterStampBatch::Stamp> craterStamps;

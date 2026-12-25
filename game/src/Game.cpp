@@ -5215,8 +5215,8 @@ bool Game::shouldKeepChunkResident(
         auto result = resolveSpellDefinition(
                 spellcraftLoadout.at(slot),
                 center,
-                direction
-        );
+                direction,
+                characterController->getUpDirection());
 
         result.formation.radius *= sizeMultiplier;
         result.formation.sizeX *= sizeMultiplier;
@@ -5249,10 +5249,8 @@ bool Game::shouldKeepChunkResident(
         const int slot = heldSpellSlot();
         if (slot < 0) return;
 
-        const FormationParams formation =
-                resolvePlayerSpell(
-                        static_cast<std::size_t>(slot)
-                ).formation;
+        const auto formations = spellFormations(
+                resolvePlayerSpell(static_cast<std::size_t>(slot)));
 
         const float aspect = windowHeight == 0
                              ? static_cast<float>(windowWidth)
@@ -5298,85 +5296,86 @@ bool Game::shouldKeepChunkResident(
         spellPreviewShader->setMatrix("pv", projection * view);
         spellPreviewShader->setFloat("uFormationAlpha", 0.35f);
 
-        if (formation.type == FormationType::SPHERE) {
-            spellPreviewShader->setInt("uPreviewMode", 0);
+        for (const FormationParams& formation : formations) {
+            if (formation.type == FormationType::SPHERE) {
+                spellPreviewShader->setInt("uPreviewMode", 0);
 
-            glm::mat4 model(1.0f);
-            model = glm::translate(model, formation.center);
-            model = glm::scale(model, glm::vec3(formation.radius));
+                glm::mat4 model(1.0f);
+                model = glm::translate(model, formation.center);
+                model = glm::scale(model, glm::vec3(formation.radius));
 
-            spellPreviewShader->setMatrix("model", model);
+                spellPreviewShader->setMatrix("model", model);
 
-            glBindVertexArray(previewSphereVAO);
-            glDrawElements(
-                    GL_TRIANGLES,
-                    previewSphereIndexCount,
-                    GL_UNSIGNED_INT,
-                    nullptr
-            );
-            glBindVertexArray(0);
-        } else if (formation.type == FormationType::CYLINDER) {
-            spellPreviewShader->setInt("uPreviewMode", 2);
+                glBindVertexArray(previewSphereVAO);
+                glDrawElements(
+                        GL_TRIANGLES,
+                        previewSphereIndexCount,
+                        GL_UNSIGNED_INT,
+                        nullptr
+                );
+                glBindVertexArray(0);
+            } else if (formation.type == FormationType::CYLINDER) {
+                spellPreviewShader->setInt("uPreviewMode", 2);
 
-            glm::mat4 model =
-                    glm::translate(glm::mat4(1.0f), formation.center);
+                glm::mat4 model =
+                        glm::translate(glm::mat4(1.0f), formation.center);
 
-            model = glm::scale(
-                    model,
-                    glm::vec3(
-                            formation.radius,
-                            formation.sizeY,
-                            formation.radius
-                    )
-            );
+                model = glm::scale(
+                        model,
+                        glm::vec3(
+                                formation.radius,
+                                formation.sizeY,
+                                formation.radius
+                        )
+                );
 
-            spellPreviewShader->setMatrix("model", model);
+                spellPreviewShader->setMatrix("model", model);
 
-            glBindVertexArray(previewCylinderVAO);
-            glDrawArrays(
-                    GL_TRIANGLES,
-                    0,
-                    previewCylinderVertexCount
-            );
-            glBindVertexArray(0);
-        } else {
-            spellPreviewShader->setInt("uPreviewMode", 1);
+                glBindVertexArray(previewCylinderVAO);
+                glDrawArrays(
+                        GL_TRIANGLES,
+                        0,
+                        previewCylinderVertexCount
+                );
+                glBindVertexArray(0);
+            } else {
+                spellPreviewShader->setInt("uPreviewMode", 1);
 
-            glm::mat4 rotation(1.0f);
+                glm::mat4 rotation(1.0f);
 
-            if (formation.type == FormationType::WALL ||
-                formation.type == FormationType::PLATFORM) {
-                glm::vec3 forward = glm::normalize(formation.normal);
-                glm::vec3 up = glm::normalize(formation.up);
-                glm::vec3 right =
-                        glm::normalize(glm::cross(forward, up));
+                if (formation.type == FormationType::WALL ||
+                    formation.type == FormationType::PLATFORM) {
+                    glm::vec3 forward = glm::normalize(formation.normal);
+                    glm::vec3 up = glm::normalize(formation.up);
+                    glm::vec3 right =
+                            glm::normalize(glm::cross(forward, up));
 
-                up = glm::normalize(glm::cross(right, forward));
+                    up = glm::normalize(glm::cross(right, forward));
 
-                rotation[0] = glm::vec4(right, 0.0f);
-                rotation[1] = glm::vec4(up, 0.0f);
-                rotation[2] = glm::vec4(forward, 0.0f);
+                    rotation[0] = glm::vec4(right, 0.0f);
+                    rotation[1] = glm::vec4(up, 0.0f);
+                    rotation[2] = glm::vec4(forward, 0.0f);
+                }
+
+                const glm::mat4 model =
+                        glm::translate(glm::mat4(1.0f), formation.center) *
+                        rotation *
+                        glm::scale(
+                                glm::mat4(1.0f),
+                                glm::vec3(
+                                        formation.sizeX,
+                                        formation.sizeY,
+                                        formation.sizeZ
+                                )
+                        );
+
+                spellPreviewShader->setMatrix("model", model);
+
+                glBindVertexArray(previewCubeVAO);
+                glDrawArrays(GL_TRIANGLES, 0, 36);
+                glBindVertexArray(0);
             }
-
-            const glm::mat4 model =
-                    glm::translate(glm::mat4(1.0f), formation.center) *
-                    rotation *
-                    glm::scale(
-                            glm::mat4(1.0f),
-                            glm::vec3(
-                                    formation.sizeX,
-                                    formation.sizeY,
-                                    formation.sizeZ
-                            )
-                    );
-
-            spellPreviewShader->setMatrix("model", model);
-
-            glBindVertexArray(previewCubeVAO);
-            glDrawArrays(GL_TRIANGLES, 0, 36);
-            glBindVertexArray(0);
         }
-
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }

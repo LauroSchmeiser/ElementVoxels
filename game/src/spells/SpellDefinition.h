@@ -15,6 +15,7 @@ namespace gl3 {
     enum class SpellShape { Sphere, Wall, Platform, Cube, Cylinder };
     enum class SpellMotion { Static, Projectile, Orbit };
     enum class SpellPattern { Single, Multicast, Mirror, Sequence };
+    enum class SpellAlignment { Horizontal, Vertical };
     enum class SpellState { Adaptive, Solid, Fluid, Dense, Viscous };
     enum class SpellTrigger { None, Timer, Bounces, Destruct };
     enum class SpellReaction { None, Explosion, Cast, Convert };
@@ -24,6 +25,7 @@ namespace gl3 {
         SpellShape shape = SpellShape::Sphere;
         SpellMotion motion = SpellMotion::Projectile;
         SpellPattern pattern = SpellPattern::Single;
+        SpellAlignment alignment = SpellAlignment::Horizontal;
         SpellState state = SpellState::Adaptive;
         SpellTrigger trigger = SpellTrigger::None;
         SpellReaction reaction = SpellReaction::None;
@@ -44,6 +46,8 @@ namespace gl3 {
 
     struct ResolvedSpellDefinition {
         FormationParams formation;
+        int copies = 1;
+        glm::vec3 patternAxis = glm::vec3(1, 0, 0);
         std::vector<uint64_t> excludedMaterials;
         float searchRadius = VOXEL_SIZE * CHUNK_SIZE * 3.0f;
         float strength = 3.0f;
@@ -72,11 +76,74 @@ namespace gl3 {
         );
     }
 
+    inline void clampFormationSize(FormationParams& form) {
+        switch (form.type) {
+            case FormationType::SPHERE:
+                form.radius = std::max(form.radius, 1.5f * VOXEL_SIZE);
+                break;
+
+            case FormationType::WALL:
+                form.sizeX = std::max(form.sizeX, 4.0f * VOXEL_SIZE);
+                form.sizeY = std::max(form.sizeY, 3.0f * VOXEL_SIZE);
+                form.sizeZ = std::max(form.sizeZ, 2.0f * VOXEL_SIZE);
+                break;
+
+            case FormationType::PLATFORM:
+                form.sizeX = std::max(form.sizeX, 4.0f * VOXEL_SIZE);
+                form.sizeY = std::max(form.sizeY, 2.0f * VOXEL_SIZE);
+                form.sizeZ = std::max(form.sizeZ, 4.0f * VOXEL_SIZE);
+                break;
+
+            case FormationType::CUBE:
+                form.sizeX = std::max(form.sizeX, 3.0f * VOXEL_SIZE);
+                form.sizeY = std::max(form.sizeY, 3.0f * VOXEL_SIZE);
+                form.sizeZ = std::max(form.sizeZ, 3.0f * VOXEL_SIZE);
+                break;
+
+            case FormationType::CYLINDER:
+                form.radius = std::max(form.radius, 1.5f * VOXEL_SIZE);
+                form.sizeY = std::max(form.sizeY, 3.0f * VOXEL_SIZE);
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    inline std::vector<FormationParams> spellFormations(
+            const ResolvedSpellDefinition& spell) {
+        const int count = std::clamp(spell.copies, 1, 5);
+        FormationParams form = spell.formation;
+
+        if (count > 1) {
+            const float scale = 1.0f / static_cast<float>(count);
+            form.radius *= scale;
+            form.sizeX *= scale;
+            form.sizeY *= scale;
+            form.sizeZ *= scale;
+            clampFormationSize(form);
+        }
+
+        std::vector<FormationParams> forms;
+        forms.reserve(static_cast<std::size_t>(count));
+
+        const float spacing = form.getBoundingRadius() * 2.0f;
+
+        for (int i = 0; i < count; ++i) {
+            form.center = spell.formation.center + spell.patternAxis *
+                                                   ((static_cast<float>(i) - (count - 1) * 0.5f) * spacing);
+            forms.push_back(form);
+        }
+
+        return forms;
+    }
+
     inline ResolvedSpellDefinition resolveSpellDefinition(
             const SpellDefinition& definition,
             const glm::vec3& center,
-            const glm::vec3& direction
-    ) {
+            const glm::vec3& direction,
+            const glm::vec3& referenceUp = glm::vec3(0, 1, 0))
+    {
         ResolvedSpellDefinition result;
 
         const float radius = VOXEL_SIZE *
@@ -127,6 +194,32 @@ namespace gl3 {
                 );
                 break;
         }
+
+        clampFormationSize(result.formation);
+
+        result.copies = definition.pattern == SpellPattern::Multicast
+                        ? std::clamp(definition.copies, 2, 5)
+                        : 1;
+
+        glm::vec3 up = referenceUp;
+
+        if (glm::dot(up, up) < 0.000001f) {
+            up = glm::vec3(0, 1, 0);
+        }
+
+        up = glm::normalize(up);
+
+        if (std::abs(glm::dot(forward, up)) > 0.99f) {
+            up = std::abs(forward.y) < 0.99f
+                 ? glm::vec3(0, 1, 0)
+                 : glm::vec3(0, 0, 1);
+        }
+
+        const glm::vec3 right = glm::normalize(glm::cross(forward, up));
+
+        result.patternAxis = definition.alignment == SpellAlignment::Horizontal
+                             ? right
+                             : glm::normalize(glm::cross(right, forward));
 
         result.physicsEnabled =
                 definition.motion == SpellMotion::Projectile;

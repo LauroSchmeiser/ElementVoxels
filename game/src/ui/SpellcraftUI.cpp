@@ -103,7 +103,7 @@ namespace gl3 {
                     glm::vec3(0.0f, 0.0f, -1.0f)
             );
 
-            const auto& form = resolved.formation;
+            const auto forms = spellFormations(resolved);
 
             if (radius <= 0.0f) return;
 
@@ -114,10 +114,16 @@ namespace gl3 {
             );
 
             const float maxRadius = 3.0f * VOXEL_SIZE;
+            float displayRadius = maxRadius;
 
-            const float pixels =
-                    std::max(0.0f, radius - 14.0f) /
-                    (maxRadius * 1.65f);
+            for (const auto& form : forms) {
+                displayRadius = std::max(
+                        displayRadius,
+                        glm::length(form.center) + form.getBoundingRadius());
+            }
+
+            const float pixels = std::max(0.0f, radius - 14.0f) /
+                                 (displayRadius * 1.65f);
 
             const ImU32 guide = IM_COL32(120, 143, 160, 55);
             const ImU32 shape = IM_COL32(112, 209, 250, 255);
@@ -133,18 +139,15 @@ namespace gl3 {
                 );
             };
 
-            const auto line = [&](
-                    const glm::vec3& a,
-                    const glm::vec3& b,
-                    ImU32 color,
-                    float thickness
-            ) {
+            glm::vec3 shapeOffset(0.0f);
+
+            const auto line = [&](const glm::vec3& a, const glm::vec3& b,
+                                  ImU32 color, float thickness) {
                 draw->AddLine(
-                        project(a),
-                        project(b),
+                        project(a + shapeOffset),
+                        project(b + shapeOffset),
                         color,
-                        thickness
-                );
+                        thickness);
             };
 
             const auto box = [&](
@@ -209,6 +212,9 @@ namespace gl3 {
 
             box(glm::vec3(maxRadius), guide, 1.0f);
 
+            for (const auto& form : forms) {
+                shapeOffset = form.center;
+
             switch (form.type) {
                 case FormationType::SPHERE:
                     ring(0, form.radius, 0.0f, shape);
@@ -259,7 +265,7 @@ namespace gl3 {
                 default:
                     break;
             }
-
+            }
             const float trackWidth = std::max(0.0f, radius * 1.2f);
             const float left = center.x - trackWidth * 0.5f;
             const float right = center.x + trackWidth * 0.5f;
@@ -337,7 +343,7 @@ namespace gl3 {
             };
 
             static const char* patterns[] = {
-                    "Single", "Multicast", "Mirror", "Sequence"
+                    "Single", "Multi"
             };
 
             static const char* states[] = {
@@ -417,16 +423,20 @@ namespace gl3 {
                     break;
 
                 case 3:
-                    ImGui::BeginDisabled();
                     ImGui::TextUnformatted("CAST PATTERN");
                     choices("##pattern", p.pattern, patterns);
-                    if (p.pattern == SpellPattern::Multicast ||
-                        p.pattern == SpellPattern::Sequence) {
+
+                    if (p.pattern == SpellPattern::Multicast) {
                         ImGui::TextUnformatted("COPIES");
-                        ImGui::SliderInt("##copies", &p.copies, 2, 8);
+                        ImGui::SliderInt("##copies", &p.copies, 2, 5);
+
+                        static const char* alignments[] = {
+                                "Horizontal", "Vertical"
+                        };
+
+                        ImGui::TextUnformatted("ALIGNMENT");
+                        choices("##alignment", p.alignment, alignments);
                     }
-                    ImGui::EndDisabled();
-                    ImGui::TextDisabled("Patterns are not implemented yet.");
                     break;
 
                 case 4:

@@ -37,6 +37,7 @@ namespace gl3 {
     SpellEffect* ownerSpell = nullptr;
 
     uint64_t id = 0;
+    uint64_t multicastGroup = 0;
 
     uint32_t material=0;
     int bodiesCanPassThrough = 0;

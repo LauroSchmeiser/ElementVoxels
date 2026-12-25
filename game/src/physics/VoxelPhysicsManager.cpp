@@ -612,6 +612,11 @@ namespace gl3 {
                 VoxelPhysicsBody* bodyA = activeBodies[a];
                 VoxelPhysicsBody* bodyB = activeBodies[b];
 
+                if (bodyA->multicastGroup != 0 &&
+                    bodyA->multicastGroup == bodyB->multicastGroup) {
+                    continue;
+                }
+
                 float maxDist = bodyA->radius + bodyB->radius;
                 glm::vec3 delta = bodyB->position - bodyA->position;
                 float distSq = glm::dot(delta, delta);

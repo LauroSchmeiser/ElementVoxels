@@ -241,6 +241,7 @@ struct SpellEffect {
     VoxelPhysicsBody* physicsBody = nullptr;
     uint64_t physicsBodyId = 0;
     bool isPhysicsEnabled = false;
+    uint64_t multicastGroup = 0;
     glm::vec3 initialVelocity = glm::vec3(0.0f);
 
     bool physicsInitialized = false;

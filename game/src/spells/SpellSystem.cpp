@@ -182,6 +182,7 @@ namespace gl3 {
         req.lifetime = 20.0f;
         req.materialCostScale = definition.materialCostScale;
         req.preserveFormation = true;
+        req.formations = spellFormations(definition);
 
         spellCastAsync->enqueueOrReplaceQueued(std::move(req));
     }
@@ -308,19 +309,43 @@ namespace gl3 {
             }
 
             // 3) Spawn animated voxels + spell (assign IDs on main thread)
-            SpellEffect spell = r.spell;
-            spell.ID = nextSpellID++;   // ADD THIS
-
-            for (auto &v: r.visualVoxels) {
-                v.id = nextAnimatedVoxelID++;
-                if (ctx.sampleNormalAtWorld) v.normal = ctx.sampleNormalAtWorld(v.currentPos);
-
-                animatedVoxels.push_back(v);
-                animatedVoxelIndexMap[v.id] = animatedVoxels.size() - 1;
-                spell.animatedVoxelIDs.push_back(v.id);
+            if (r.formations.empty()) {
+                r.formations.push_back(r.spell.formationParams);
             }
 
-            activeSpells.push_back(std::move(spell));
+            const std::size_t count = r.formations.size();
+            const uint64_t group = count > 1 ? nextSpellID : 0;
+
+            std::vector<SpellEffect> spells;
+            spells.reserve(count);
+
+            for (const auto& formation : r.formations) {
+                SpellEffect spell = r.spell;
+                spell.ID = nextSpellID++;
+                spell.center = formation.center;
+                spell.formationParams = formation;
+                spell.radius = formation.getBoundingRadius();
+                spell.formationRadius = spell.radius;
+                spell.multicastGroup = group;
+                spells.push_back(std::move(spell));
+            }
+
+            for (std::size_t i = 0; i < r.visualVoxels.size(); ++i) {
+                auto& voxel = r.visualVoxels[i];
+                voxel.id = nextAnimatedVoxelID++;
+
+                if (ctx.sampleNormalAtWorld) {
+                    voxel.normal = ctx.sampleNormalAtWorld(voxel.currentPos);
+                }
+
+                animatedVoxels.push_back(voxel);
+                animatedVoxelIndexMap[voxel.id] = animatedVoxels.size() - 1;
+                spells[i % count].animatedVoxelIDs.push_back(voxel.id);
+            }
+
+            for (auto& spell : spells) {
+                activeSpells.push_back(std::move(spell));
+            }
         }
     }
 
@@ -353,14 +378,32 @@ namespace gl3 {
             processSingleSpell(activeSpells[i], dt, kSlowSpeedThreshold, kSlowTimeToBurn, kBurnDuration);
         }
 
+        bool removedSpell = false;
+
         // Second pass: remove marked spells
         for (size_t i = 0; i < activeSpells.size();) {
             if (activeSpells[i].markForRemoval) {
                 forceCleanupSpellAnimatedVoxels(activeSpells[i]);
                 destroyPhysicsBodyForSpell(activeSpells[i]);
                 activeSpells.erase(activeSpells.begin() + (ptrdiff_t) i);
+                removedSpell = true;
             } else {
                 ++i;
+            }
+        }
+
+        if (removedSpell && ctx.physics) {
+            for (auto& spell : activeSpells) {
+                if (!spell.physicsBodyId) continue;
+
+                auto* body = ctx.physics->getBodyById(spell.physicsBodyId);
+                if (!body) continue;
+
+                body->ownerSpell = &spell;
+
+                if (body->renderMesh) {
+                    body->renderMesh = &spell.destruct.mesh;
+                }
             }
         }
 
@@ -521,6 +564,10 @@ namespace gl3 {
         if (s.geometryCreated && s.isPhysicsEnabled && s.physicsBody == nullptr) {
             //queueAsyncPhysicsCreation(s);
             createPhysicsBodyForSpell(s);
+
+            if (s.physicsBody) {
+                s.physicsBody->multicastGroup = s.multicastGroup;
+            }
         }
 
         // Cleanup voxels if all arrived (deferred)
@@ -995,7 +1042,75 @@ namespace gl3 {
                 spell.isPhysicsEnabled = true;
             }
 
-            removeFormationVoxels(spell);
+            if (spell.multicastGroup == 0) {
+                removeFormationVoxels(spell);
+            }
+            return;
+        }
+
+        if (spell.multicastGroup != 0) {
+            const auto& form = spell.formationParams;
+
+            glm::vec3 extents(
+                    form.sizeX * 0.5f,
+                    form.sizeY * 0.5f,
+                    form.sizeZ * 0.5f);
+
+            if (form.type == FormationType::CYLINDER) {
+                extents = glm::vec3(
+                        form.radius,
+                        form.sizeY * 0.5f,
+                        form.radius);
+            }
+
+            if (form.type == FormationType::WALL ||
+                form.type == FormationType::PLATFORM) {
+                const glm::vec3 forward = glm::normalize(form.normal);
+                const glm::vec3 right = glm::normalize(
+                        glm::cross(forward, form.up));
+                const glm::vec3 up = glm::normalize(
+                        glm::cross(right, forward));
+
+                extents = glm::abs(right) * extents.x +
+                          glm::abs(up) * extents.y +
+                          glm::abs(forward) * extents.z;
+            }
+
+            const float voxelVolume =
+                    VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
+
+            const float mass = glm::clamp(
+                    static_cast<float>(spell.animatedVoxelIDs.size()) *
+                    voxelVolume * 0.5f,
+                    1.0f,
+                    1000.0f);
+
+            spell.physicsBody = ctx.physics->createBody(
+                    spell.center,
+                    mass,
+                    VoxelPhysicsBody::ShapeType::BOX,
+                    extents);
+
+            spell.physicsBodyId =
+                    spell.physicsBody ? spell.physicsBody->id : 0;
+
+            if (spell.physicsBody) {
+                spell.physicsBody->material =
+                        static_cast<uint32_t>(spell.targetMaterial);
+                spell.physicsBody->ownerSpell = &spell;
+                spell.physicsBody->userData =
+                        reinterpret_cast<void*>((uintptr_t)spell.ID);
+                spell.physicsBody->velocity = spell.initialVelocity;
+                spell.physicsBody->orientation =
+                        glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+                initSpellDestructibleVolume(spell);
+                rebuildDestructibleMeshIfNeeded(spell.destruct);
+                spell.physicsBody->renderMesh = &spell.destruct.mesh;
+            } else {
+                std::cerr << "Cannot create physics body for multicast copy\n";
+            }
+
             return;
         }
 
