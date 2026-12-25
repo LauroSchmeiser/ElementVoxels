@@ -1,3 +1,7 @@
+//
+// All Rights Reserved by Lauro Schmeiser
+//
+
 #pragma once
 
 #include <vector>
@@ -25,6 +29,7 @@ namespace gl3 {
         float strength = 1.0f;
         float materialCostScale = 1.0f;
         FormationParams baseFormationParams;
+        bool preserveFormation = false;
 
         // --- Physics snapshot (captured on main thread at cast time) ---
         bool physicsEnabled = false;

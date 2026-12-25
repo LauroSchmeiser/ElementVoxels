@@ -16,7 +16,7 @@
 #include "rendering/SunBillboard.h"
 #include "rendering/VoxelStructures.h"
 #include "rendering/Chunk.h"
-#include "../robin_hood.h"
+#include "../../extern/robin_hood.h"
 #include "rendering/FixedGridChunkManager.h"
 #include "Input/InputActionMap.h"
 #include "CharacterController.h"
@@ -26,12 +26,12 @@
 #include "physics/CraterStampBatch.h"
 #include <mutex>
 #include <memory>
-#include "spells/SpellCastAsync.h"
+#include "spells/spellCastAsync.h"
 #include "rendering/MaterialSystem.h"
 #include "../../extern/stb_image.h"
 #include "SceneManager.h"
 #include "ui/ImGuiLayer.h"
-#include "entities/EnemyManager.h"
+#include "Entities/EnemyManager.h"
 #include "physics/DestructibleObject.h"
 #include "spells/SpellEffect.h"
 #include "rendering/GpuStructsStd430.h"
@@ -267,7 +267,7 @@ namespace gl3 {
                                     float normalSpeed,
                                     float bodyRadius);
 
-        void Game::onSpellCollision(gl3::VoxelPhysicsBody *body,
+        void onSpellCollision(gl3::VoxelPhysicsBody *body,
                                     const glm::vec3 &hitPos,
                                     const glm::vec3 &hitNormal,
                                     float impactSpeed);
@@ -388,6 +388,12 @@ namespace gl3 {
 
         void ensurePreviewSphereMesh();
 
+        void ensurePreviewCylinder();
+
+        ResolvedSpellDefinition resolvePlayerSpell(std::size_t slot);
+
+        int heldSpellSlot();
+
         ////Basic-variables:
         GLFWwindow *window = nullptr;
         int windowWidth = 800, windowHeight = 600;
@@ -447,6 +453,10 @@ namespace gl3 {
         GLuint previewSphereVBO = 0;
         GLuint previewSphereEBO = 0;
         GLsizei previewSphereIndexCount = 0;
+
+        GLuint previewCylinderVAO = 0;
+        GLuint previewCylinderVBO = 0;
+        GLsizei previewCylinderVertexCount = 0;
 
         // World-Variables:
         const int DIM = CHUNK_SIZE + 2; //Chunk Size with a bit off padding for marching cubes
@@ -866,7 +876,12 @@ namespace gl3 {
         const int kMaxCalcPerFrame = 200;
         float smoothedFrameTimeMs = 13.3f;
 
-        SpellcraftLoadout spellcraftLoadout{};
+        SpellcraftLoadout spellcraftLoadout = [] {
+            SpellcraftLoadout loadout{};
+            loadout[1].shape = SpellShape::Wall;
+            loadout[1].motion = SpellMotion::Static;
+            return loadout;
+        }();
 
         std::vector<ChunkCoord> preloadMeshChunks;
         std::size_t preloadMeshIndex = 0;
@@ -877,7 +892,7 @@ namespace gl3 {
 
         void convertWorldToMaterial(const glm::vec3 &center, float radius, uint32_t material);
 
-        int Game::consumeWorldOfMaterial(const glm::vec3 &center, float radius, uint32_t material);
+        int consumeWorldOfMaterial(const glm::vec3 &center, float radius, uint32_t material);
 
         void convertSolidWorldToMaterial(const glm::vec3 &center, float radius, uint32_t material);
 
@@ -932,50 +947,11 @@ namespace gl3 {
 
         int findBestResolutionIndexForMonitor(GLFWmonitor *monitor) const;
 
-        enum class CraftSpellType : uint8_t {
-            Construct, Projectile
-        };
-        enum class CraftForm : uint8_t {
-            Sphere, Wall
-        };
-        enum class CraftMaterial : uint8_t {
-            Rock = 0, Flesh = 7, Lava = 9
-        };
-
-        struct SpellPreset {
-            std::string name = "New Spell";
-            CraftMaterial material = CraftMaterial::Rock;
-            CraftForm form = CraftForm::Sphere;
-            CraftSpellType spellType = CraftSpellType::Projectile;
-
-            float radius = 2.0f;      // for sphere
-            float width = 3.0f;       // for wall
-            float height = 2.0f;      // for wall
-            float thickness = 1.0f;   // for wall
-
-            float range = 35.0f;      // customizable
-
-            // derived stats (not directly editable)
-            float cooldown = 1.0f;
-            float materialCost = 10.0f;
-        };
-
-        std::array<SpellPreset, 3> spellPresets;
-        int activeSpellPresetIndex = 0;
-
         struct SpellModifiers {
             float radius = 1.0f;
             float range = 1.0f;
             float materialCost = 1.0f;
         };
-
-        SpellModifiers getSpellModifiers(uint64_t castMaterial);
-
-        const SpellPreset &getSpellPreset(int i) const { return spellPresets[i]; }
-
-        void recomputeSpellDerivedStats(SpellPreset &p);
-
-        SpellPreset &getSpellPreset(int i) { return spellPresets[i]; }
 
         SpellcraftLoadout& getSpellcraftLoadout() {
             return spellcraftLoadout;

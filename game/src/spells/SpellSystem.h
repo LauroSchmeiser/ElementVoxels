@@ -1,3 +1,7 @@
+//
+// All Rights Reserved by Lauro Schmeiser
+//
+
 #pragma once
 #include <deque>
 #include <mutex>
@@ -9,8 +13,8 @@
 
 #include "SpellWorldContext.h"
 #include "SpellEffect.h"
-#include "SpellCastAsync.h"
-
+#include "SpellDefinition.h"
+#include "spellCastAsync.h"
 
 namespace gl3 {
 
@@ -33,6 +37,11 @@ namespace gl3 {
         SpellEffect* findSpellById(uint64_t id);
         const SpellEffect* findSpellById(uint64_t id) const;
         void createPhysicsBodyForSpell(SpellEffect &spell);
+
+        void castDefinition(
+                const ResolvedSpellDefinition& definition,
+                const glm::vec3& direction
+        );
 
         void castSphere(const glm::vec3& center, float radius, uint64_t material, float strength,
                         const glm::vec3& direction, float searchRadius,

@@ -160,7 +160,7 @@ private:
 
     float platformSDF(const glm::vec3 &p) const {
         glm::mat3 rotation = buildRotationMatrix(normal, up);
-        glm::vec3 rotated = rotation * p;
+        glm::vec3 rotated = glm::transpose(rotation) * p;
 
         glm::vec3 halfSize = glm::vec3(sizeX, sizeY, sizeZ) * 0.5f;
         glm::vec3 q = glm::abs(rotated) - halfSize;
@@ -171,7 +171,7 @@ private:
 
     float wallSDF(const glm::vec3 &p) const {
         glm::mat3 rotation = buildRotationMatrix(normal, up);
-        glm::vec3 rotated = rotation * p;
+        glm::vec3 rotated = glm::transpose(rotation) * p;
 
         glm::vec3 halfSize = glm::vec3(sizeX, sizeY, sizeZ) * 0.5f;
         glm::vec3 q = glm::abs(rotated) - halfSize;

@@ -4,8 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
-#include "rendering/VoxelStructures.h"
-#include "rendering/Chunk.h"
+#include "../rendering/VoxelStructures.h"
+#include "../rendering/Chunk.h"
 #include "../Game.h"
 
 namespace gl3 {

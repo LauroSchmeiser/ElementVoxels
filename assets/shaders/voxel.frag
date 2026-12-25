@@ -88,8 +88,7 @@ uniform float uAOStrength;
 uniform int   uNormalYFlip;
 
 uniform uint uExcludedMaterialCount;
-uniform uint uExcludedMaterials[8];
-//uniform uint uTargetType;
+uniform uint uExcludedMaterials[20];//uniform uint uTargetType;
 
 uniform float uBrightness; // Range: 0.0 - 2.0, default 1.0
 uniform float uGamma;    // Range: 0.5 - 2.5, default 1.0
@@ -479,8 +478,9 @@ void main() {
         float fade = 2.0;
         float mask = 1.0 - smoothstep(uOverlayRadius - fade, uOverlayRadius, d);
 
-        bool isExcluded = false;
-        for (uint i = 0u; i < uExcludedMaterialCount && i < 8u; i++) {
+        bool isExcluded = mat >= 20u;
+
+        for (uint i = 0u; i < uExcludedMaterialCount && i < 20u; i++) {
             if (mat == uExcludedMaterials[i]) {
                 isExcluded = true;
                 break;

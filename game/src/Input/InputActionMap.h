@@ -1,18 +1,26 @@
+//
+// All Rights Reserved by Lauro Schmeiser
+//
+
+#pragma once
+
 #include <string>
+#include <vector>
+#include <glm/glm.hpp>
 #include "../../../extern/robin_hood.h"
 #include "InputManager.h"
 
 struct InputAction {
     std::string name;
     std::vector<int> keys;
+    bool mouseButton = false;
 
-    // State tracking
-    bool isPressed = false;      // Currently pressed (including hold)
-    bool wasJustPressed = false; // Pressed this frame
-    bool wasJustReleased = false; // Released this frame
-    bool isHeld = false;         // Being held down (after initial press)
-    float holdTime = 0.0f;       // How long the key has been held (in frames or seconds)
-    float value = 0.0f;          // For analog input
+    bool isPressed = false;
+    bool wasJustPressed = false;
+    bool wasJustReleased = false;
+    bool isHeld = false;
+    float holdTime = 0.0f;
+    float value = 0.0f;
 
     void update(const InputManager& input, float deltaTime = 0.0f) {
         wasJustPressed = false;
@@ -21,12 +29,15 @@ struct InputAction {
         bool previousPressed = isPressed;
         isPressed = false;
 
-
         for (int key : keys) {
-            if (input.isKeyPressed(key)) {
+            if (mouseButton
+                ? input.isMousePressed(key)
+                : input.isKeyPressed(key)) {
                 isPressed = true;
 
-                if (input.isKeyJustPressed(key)) {
+                if (mouseButton
+                    ? input.isMouseJustPressed(key)
+                    : input.isKeyJustPressed(key)) {
                     wasJustPressed = true;
                     isHeld = false;
                     holdTime = 0.0f;
@@ -46,18 +57,18 @@ struct InputAction {
             isHeld = false;
             holdTime = 0.0f;
 
-            if (previousPressed && !isPressed) {
+            if (previousPressed) {
                 wasJustReleased = true;
             }
         }
     }
 
-    // Helper methods for common queries
     bool isActivelyPressed() const { return isPressed; }
     bool isJustPressed() const { return wasJustPressed; }
     bool isJustReleased() const { return wasJustReleased; }
     bool isHolding() const { return isHeld; }
     float getHoldTime() const { return holdTime; }
+
     float getNormalizedHoldTime(float maxHoldTime) const {
         return glm::clamp(holdTime / maxHoldTime, 0.0f, 1.0f);
     }
@@ -65,8 +76,20 @@ struct InputAction {
 
 class InputActionMap {
 public:
-    InputAction& addAction(const std::string& name, std::vector<int> keys) {
+    InputAction& addAction(
+            const std::string& name,
+            std::vector<int> keys
+    ) {
         return actions[name] = {name, keys};
+    }
+
+    InputAction& addMouseAction(
+            const std::string& name,
+            int button
+    ) {
+        InputAction& action = actions[name] = {name, {button}};
+        action.mouseButton = true;
+        return action;
     }
 
     void update(const InputManager& input, float deltaTime = 0.0f) {
@@ -79,14 +102,15 @@ public:
         return actions[name];
     }
 
-    // Get all currently held actions
     std::vector<InputAction*> getHeldActions() {
         std::vector<InputAction*> heldActions;
+
         for (auto& [name, action] : actions) {
             if (action.isHeld) {
                 heldActions.push_back(&action);
             }
         }
+
         return heldActions;
     }
 

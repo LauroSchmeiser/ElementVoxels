@@ -2,7 +2,7 @@
 #include <stdexcept>
 #include <random>
 #include <iostream>
-#include <amp_short_vectors.h>
+#include <map>
 #include "Assets.h"
 #include "rendering/Shader.h"
 #include "rendering/marchingTables.h"
@@ -16,7 +16,7 @@
 #include "scenes/LoadingScene.h"
 #include "scenes/GameOverScene.h"
 #include <imgui.h>
-#include "entities/EnemyManager.h"
+#include "Entities/EnemyManager.h"
 #include "Entities/LocalMarchingCubes.h"
 #include "physics/MaterialCollisionPolicy.h"
 
@@ -124,6 +124,76 @@ namespace gl3 {
         previewSphereIndexCount = (GLsizei)m.indices.size();
     }
 
+    void Game::ensurePreviewCylinder() {
+        if (previewCylinderVAO) return;
+
+        std::vector<glm::vec3> vertices;
+
+        constexpr int segments = 32;
+        constexpr float pi = 3.14159265359f;
+
+        for (int i = 0; i < segments; ++i) {
+            const float a = 2.0f * pi * i / segments;
+            const float b = 2.0f * pi * (i + 1) / segments;
+
+            const glm::vec3 a0(
+                    std::cos(a),
+                    -0.5f,
+                    std::sin(a)
+            );
+
+            const glm::vec3 a1(a0.x, 0.5f, a0.z);
+
+            const glm::vec3 b0(
+                    std::cos(b),
+                    -0.5f,
+                    std::sin(b)
+            );
+
+            const glm::vec3 b1(b0.x, 0.5f, b0.z);
+
+            vertices.insert(
+                    vertices.end(),
+                    {
+                            a0, b0, b1,
+                            a0, b1, a1,
+                            glm::vec3(0, -0.5f, 0), b0, a0,
+                            glm::vec3(0, 0.5f, 0), a1, b1
+                    }
+            );
+        }
+
+        previewCylinderVertexCount =
+                static_cast<GLsizei>(vertices.size());
+
+        glGenVertexArrays(1, &previewCylinderVAO);
+        glGenBuffers(1, &previewCylinderVBO);
+
+        glBindVertexArray(previewCylinderVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, previewCylinderVBO);
+
+        glBufferData(
+                GL_ARRAY_BUFFER,
+                vertices.size() * sizeof(glm::vec3),
+                vertices.data(),
+                GL_STATIC_DRAW
+        );
+
+        glEnableVertexAttribArray(0);
+
+        glVertexAttribPointer(
+                0,
+                3,
+                GL_FLOAT,
+                GL_FALSE,
+                sizeof(glm::vec3),
+                nullptr
+        );
+
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
     void Game::framebuffer_size_callback(GLFWwindow *window, int width, int height) {
         if (height == 0) height = 1; // prevent divide-by-zero
         glViewport(0, 0, width, height);
@@ -216,6 +286,13 @@ namespace gl3 {
 
 
     Game::~Game() {
+        if (previewCubeVAO) glDeleteVertexArrays(1, &previewCubeVAO);
+        if (previewCubeVBO) glDeleteBuffers(1, &previewCubeVBO);
+        if (previewSphereVAO) glDeleteVertexArrays(1, &previewSphereVAO);
+        if (previewSphereVBO) glDeleteBuffers(1, &previewSphereVBO);
+        if (previewSphereEBO) glDeleteBuffers(1, &previewSphereEBO);
+        if (previewCylinderVAO) glDeleteVertexArrays(1, &previewCylinderVAO);
+        if (previewCylinderVBO) glDeleteBuffers(1, &previewCylinderVBO);
         if (preloadMeshFence) {
             glDeleteSync(preloadMeshFence);
             preloadMeshFence = nullptr;
@@ -971,6 +1048,9 @@ namespace gl3 {
             case PreloadStage::Boot_Assets:
                 preloadStageName = "Loading assets...";
                 initSphereMeshCache();
+                ensurePreviewCube();
+                ensurePreviewSphereMesh();
+                ensurePreviewCylinder();
                 preloadStage = PreloadStage::Boot_VEffects;
                 return 0.50f;
 
@@ -2934,7 +3014,7 @@ namespace gl3 {
                                 GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_LEFT_CONTROL,
                                 GLFW_KEY_TAB, GLFW_KEY_ESCAPE,GLFW_KEY_E,GLFW_KEY_R,GLFW_KEY_F,GLFW_KEY_G,
                                 GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_4, GLFW_KEY_5, GLFW_KEY_6,
-                                GLFW_KEY_T, GLFW_KEY_Q, GLFW_KEY_I,GLFW_KEY_X,GLFW_KEY_C
+                                GLFW_KEY_T, GLFW_KEY_Q, GLFW_KEY_I,GLFW_KEY_X,GLFW_KEY_C, GLFW_MOUSE_BUTTON_RIGHT
                         });
 
         // Character movement
@@ -2960,10 +3040,9 @@ namespace gl3 {
 
 
         actions.addAction("Escape", {GLFW_KEY_ESCAPE});
-        actions.addAction("CastSphere", {GLFW_KEY_F});
-        actions.addAction("CastFleshSphere", {GLFW_KEY_X});
-        actions.addAction("CastFireSphere", {GLFW_KEY_I});
-        actions.addAction("CastWaterSphere", {GLFW_KEY_G});
+        actions.addMouseAction("CastSlot1", GLFW_MOUSE_BUTTON_RIGHT);
+        actions.addAction("CastSlot2", {GLFW_KEY_R});
+        actions.addAction("CastSlot3", {GLFW_KEY_F});
 
 
         actions.addAction("Teleport", {GLFW_KEY_1});
@@ -2971,7 +3050,6 @@ namespace gl3 {
         actions.addAction("ExpandFluid", {GLFW_KEY_3});
         actions.addAction("Pull", {GLFW_KEY_4});
 
-        actions.addAction("CastWall", {GLFW_KEY_R});
         actions.addAction("AirReset", {GLFW_KEY_C});
 
     }
@@ -4141,34 +4219,19 @@ void Game::update() {
         DebugMode2 = !DebugMode2;
     }
 
-    if (actions["CastSphere"].wasJustReleased) {
-        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
-        RayCastResult hit = rayCastFromCamera(5.0f * mod.range);
-        glm::vec3 spellCenter = hit.hit ? hit.hitPosition
-                                        : (cameraPos + getCameraFront() * 35.0f * mod.range);
+    const char* castActions[] = {
+            "CastSlot1",
+            "CastSlot2",
+            "CastSlot3"
+    };
 
-        float spellRadius = 2.0f * VOXEL_SIZE * mod.radius;
-        float spellStrength = 3.0f;
-
-        if (spellSystem)
-            spellSystem->castSphere(spellCenter, spellRadius, activeSpellMat, spellStrength, getCameraFront(),
-                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}),
-                                    mod.materialCost);
-    }
-
-    if (actions["CastWaterSphere"].wasJustReleased) {
-        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
-        RayCastResult hit = rayCastFromCamera(5.0f * mod.range);
-        glm::vec3 spellCenter = hit.hit ? hit.hitPosition
-                                        : (cameraPos + getCameraFront() * 35.0f * mod.range);
-
-        float spellRadius = 4.0f * VOXEL_SIZE * mod.radius;
-        float spellStrength = 3.0f;
-
-        if (spellSystem)
-            spellSystem->castSphere(spellCenter, spellRadius, activeSpellMat, spellStrength, getCameraFront(),
-                                    VOXEL_SIZE * CHUNK_SIZE * 5, makeVoxelTypeMask({3}),
-                                    mod.materialCost);
+    for (std::size_t slot = 0; slot < spellcraftLoadout.size(); ++slot) {
+        if (actions[castActions[slot]].wasJustReleased && spellSystem) {
+            spellSystem->castDefinition(
+                    resolvePlayerSpell(slot),
+                    getCameraFront()
+            );
+        }
     }
 
 
@@ -4270,70 +4333,8 @@ void Game::update() {
                                     sampleMaterialAtWorld(chunkManager.get(), characterController->getPosition()));
         convertEmptyWorldToType(characterController->getPosition(), 90.0f, 3);
     }
-    if (actions["CastFleshSphere"].wasJustReleased) {
-        std::cout << "Flesh Sphere Spell Triggered\n";
-        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
-        RayCastResult hit = rayCastFromCamera(5.0f);
-        glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
-                                (cameraPos + getCameraFront() * 35.0f);
 
-        // Cast spell with physics enabled
-        float spellRadius = 2.0f * VOXEL_SIZE;  // Adjust size
-        float spellStrength = 3.0f;              // Affects velocity
 
-        if (spellSystem)
-            spellSystem->castSphere(spellCenter, spellRadius, 7, spellStrength, getCameraFront(),
-                                    VOXEL_SIZE * CHUNK_SIZE * 3, makeVoxelTypeMask({1}),mod.materialCost);
-    }
-    if (actions["CastFireSphere"].wasJustReleased) {
-        std::cout << "Fire Sphere Spell Triggered\n";
-        const SpellModifiers mod = getSpellModifiers(activeSpellMat);
-
-        RayCastResult hit = rayCastFromCamera(5.0f);
-        glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
-                                (cameraPos + getCameraFront() * 35.0f);
-
-        // Cast spell with physics enabled
-        float spellRadius = 5.0f * VOXEL_SIZE;  // Adjust size
-        float spellStrength = 1.0f;              // Affects velocity
-
-        if (spellSystem)
-            spellSystem->castSphere(spellCenter, spellRadius, 9u, spellStrength, getCameraFront(), VOXEL_SIZE*CHUNK_SIZE*3,  makeVoxelTypeMask({2u}),mod.materialCost);
-    }
-
-if (actions["CastWall"].wasJustReleased) {
-    std::cout << "Wall Spell Triggered" << "\n";
-    RayCastResult hit = rayCastFromCamera(250.0f);
-    glm::vec3 spellCenter = hit.hit ? hit.hitPosition+getCameraFront() * 20.5f :
-                            (cameraPos + getCameraFront() * 40.0f);
-
-    // Get camera direction for wall orientation
-    glm::vec3 cameraFront = getCameraFront();
-
-    // Wall dimensions (tune these values)
-    float wallWidth = 0.75f*VOXEL_SIZE;    // Horizontal width
-    float wallHeight = 0.25f*VOXEL_SIZE;   // Vertical height
-    float wallThickness = 3.5f*VOXEL_SIZE; // How thick the wall is
-
-    // Cast the wall spell
-    spellSystem->castWall(spellCenter, cameraFront,
-                  wallWidth, wallHeight, wallThickness,
-                  0, 2.0f*VOXEL_SIZE,makeVoxelTypeMask({1}));
-}
-if (actions["AirReset"].wasJustReleased) {
-    std::cout << "Platform Spell Triggered" << "\n";
-    glm::vec3 spellCenter =(cameraPos + glm::vec3(0,-1,0) * 25.0f*VOXEL_SIZE);
-
-    // Wall dimensions (tune these values)
-    float wallWidth = 1.0f*VOXEL_SIZE;    // Horizontal width
-    float wallHeight = 1.05f*VOXEL_SIZE;   // Vertical height
-    float wallThickness = 3.5f*VOXEL_SIZE; // How thick the wall is
-
-    // Cast the wall spell
-    spellSystem->castWall(spellCenter, glm::vec3(0,-1,0),
-                  wallWidth, wallHeight, wallThickness,
-                  0, 7.5f*VOXEL_SIZE,makeVoxelTypeMask({1}));
-}
 if(actions["RollLeft"].wasJustPressed)
 {
     RayCastResult hit = rayCastFromCamera(5.0f);
@@ -4615,18 +4616,26 @@ bool Game::shouldKeepChunkResident(
             voxelShader->setFloat("uGamma",settings.gamma);
 
 
-            if (actions["CastSphere"].isHeld) {
-                float maxDist = 250.0f;
-                RayCastResult hit = rayCastFromCamera(maxDist);
-                glm::vec3 center = hit.hit ? hit.hitPosition : (cameraPos + getCameraFront() * 35.0f);
+            const int previewSlot = heldSpellSlot();
 
-                float formationRadius = 2.0f * VOXEL_SIZE;
-                float pullRadius = formationRadius * 15.5f;
+            if (previewSlot >= 0) {
+                const auto preview = resolvePlayerSpell(
+                        static_cast<std::size_t>(previewSlot)
+                );
 
                 voxelShader->setInt("uOverlayEnabled", 1);
-                voxelShader->setVec3("uOverlayCenter", center);
-                voxelShader->setFloat("uOverlayRadius", pullRadius);
-                voxelShader->setVec3("uOverlayColor", glm::vec3(0.25f, 1.0f, 0.35f));
+                voxelShader->setVec3(
+                        "uOverlayCenter",
+                        preview.formation.center
+                );
+                voxelShader->setFloat(
+                        "uOverlayRadius",
+                        preview.searchRadius
+                );
+                voxelShader->setVec3(
+                        "uOverlayColor",
+                        glm::vec3(0.25f, 1.0f, 0.35f)
+                );
                 voxelShader->setFloat("uOverlayAlpha", 0.25f);
             } else {
                 voxelShader->setInt("uOverlayEnabled", 0);
@@ -4648,22 +4657,36 @@ bool Game::shouldKeepChunkResident(
             voxelShader->setBool("uHasPlayerContact", characterController->hasWorldContact());
             voxelShader->setVec3("uPlayerContactPoint", characterController->getCurrentContactPoint());
 
-            uint32_t excludedArray[8] = {};
+            std::array<uint32_t, 20> excludedMaterials{};
+            uint32_t excludedCount = 0;
 
-            if (actions["CastSphere"].isHeld) {
-                excludedArray[0] = 7;
-                excludedArray[1] = 9;
+            if (previewSlot >= 0) {
+                const auto& materials =
+                        spellcraftLoadout[previewSlot].materials;
+
+                for (std::size_t i = 0; i < materials.size(); ++i) {
+                    if (!materials[i]) {
+                        excludedMaterials[excludedCount++] =
+                                static_cast<uint32_t>(i);
+
+                        excludedMaterials[excludedCount++] =
+                                static_cast<uint32_t>(i + 10);
+                    }
+                }
             }
-            else if (actions["CastWall"].isHeld) {
-                excludedArray[0] = 7;
-                excludedArray[1] = 9;
+
+            voxelShader->setUInt(
+                    "uExcludedMaterialCount",
+                    excludedCount
+            );
+
+            if (excludedCount > 0) {
+                voxelShader->setUIntArray(
+                        "uExcludedMaterials",
+                        excludedMaterials.data(),
+                        excludedCount
+                );
             }
-            else if (actions["AirReset"].isHeld) {
-                excludedArray[0] = 7;
-                excludedArray[1] = 9;
-            }
-            voxelShader->setUInt("uExcludedMaterialCount", 2u);
-            voxelShader->setUIntArray("uExcludedMaterials", excludedArray, 2);
             //voxelShader->setUInt("uTargetType", 1u);
 
             glActiveTexture(GL_TEXTURE0);
@@ -5155,77 +5178,104 @@ bool Game::shouldKeepChunkResident(
         }
     }
 
+    ResolvedSpellDefinition Game::resolvePlayerSpell(std::size_t slot) {
+        const glm::vec3 direction = getCameraFront();
+
+        float sizeMultiplier = 1.0f;
+        float rangeMultiplier = 1.0f;
+
+        const auto environment =
+                characterController->getEnvironmentMaterial();
+
+        if (environment.valid && environment.id == 6u) {
+            if (environment.fluid) {
+                rangeMultiplier = 1.5f;
+            } else {
+                sizeMultiplier = 1.5f;
+            }
+
+            if (skillTree.GetPage(3).skills[1].level > 0) {
+                sizeMultiplier *= 2.0f;
+                rangeMultiplier *= 2.0f;
+            }
+
+            if (skillTree.GetPage(3).skills[9].level > 0) {
+                sizeMultiplier *= 3.0f;
+                rangeMultiplier *= 3.0f;
+            }
+        }
+
+        const RayCastResult hit =
+                rayCastFromCamera(5.0f * rangeMultiplier);
+
+        const glm::vec3 center = hit.hit
+                                 ? hit.hitPosition
+                                 : cameraPos + direction * 35.0f * rangeMultiplier;
+
+        auto result = resolveSpellDefinition(
+                spellcraftLoadout.at(slot),
+                center,
+                direction
+        );
+
+        result.formation.radius *= sizeMultiplier;
+        result.formation.sizeX *= sizeMultiplier;
+        result.formation.sizeY *= sizeMultiplier;
+        result.formation.sizeZ *= sizeMultiplier;
+
+        return result;
+    }
+
+    int Game::heldSpellSlot() {
+        const char* names[] = {
+                "CastSlot1",
+                "CastSlot2",
+                "CastSlot3"
+        };
+
+        for (int i = 0; i < 3; ++i) {
+            if (actions[names[i]].isHeld) return i;
+        }
+
+        return -1;
+    }
+
     void Game::renderSpellPreview() {
         TRACY_CPU_ZONE("Game::renderSpellPreview");
         TRACY_GPU_ZONE("SpellPreview");
 
         if (!spellPreviewShader) return;
 
-        ensurePreviewCube();
-        ensurePreviewSphereMesh();
+        const int slot = heldSpellSlot();
+        if (slot < 0) return;
 
-        int previewMode = -1; // -1 none, 0 sphere, 1 wall
-        if (actions["CastSphere"].isHeld) previewMode = 0;
-        else if (actions["CastWall"].isHeld) previewMode = 1;
-        else if (actions["AirReset"].isHeld) previewMode = 1;
-        else return;
+        const FormationParams formation =
+                resolvePlayerSpell(
+                        static_cast<std::size_t>(slot)
+                ).formation;
 
-        float maxDist = (previewMode == 0) ? 80.0f : 250.0f;
-        RayCastResult hit = rayCastFromCamera(maxDist);
+        const float aspect = windowHeight == 0
+                             ? static_cast<float>(windowWidth)
+                             : static_cast<float>(windowWidth) /
+                               static_cast<float>(windowHeight);
 
-        glm::vec3 cameraFront = glm::normalize(getCameraFront());
+        const float fov = 45.0f *
+                          (1.0f + smoothedFovSpeed /
+                                  (characterController->settings.terminalVelocity / 4)) *
+                          settings.fov;
 
-        glm::vec3 center;
-        if (previewMode == 0) {
-            center = hit.hit ? hit.hitPosition
-                             : (cameraPos + cameraFront * 35.0f);
-        } else {
-            center = hit.hit ? (hit.hitPosition + cameraFront * 10.5f)
-                             : (cameraPos + cameraFront * 10.5f);
-        }
-
-        float aspect = (windowHeight == 0)
-                       ? (float)windowWidth
-                       : (float)windowWidth / (float)windowHeight;
-
-        glm::vec3 velocity = characterController->getVelocity();
-        float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
-        glm::vec3 camUp = characterController->getUpDirection();
-        glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
-        glm::mat4 pv = projection * view;
-
-        float formationRadius = 2.0f * VOXEL_SIZE;
-        float pullRadius = formationRadius * 6.5f;
-
-        // Default wall setup
-        glm::vec3 wallNormal = -cameraFront;
-        glm::vec3 wallSize(3.0f * VOXEL_SIZE,
-                           1.75f * VOXEL_SIZE,
-                           0.35f * VOXEL_SIZE);
-
-        FormationParams wallParams = FormationParams::Wall(
-                center,
-                wallNormal,
-                wallSize.x,
-                wallSize.y,
-                wallSize.z
+        const glm::mat4 projection = glm::perspective(
+                glm::radians(fov),
+                aspect,
+                nearPlane,
+                farPlane
         );
 
-        // Air reset override
-        if (actions["AirReset"].isHeld) {
-            center = cameraPos + glm::vec3(0, -1, 0) * (4.0f * VOXEL_SIZE);
-
-            wallParams = FormationParams::Wall(
-                    center,
-                    glm::vec3(0, -1, 0),
-                    3.0f * VOXEL_SIZE,
-                    1.0f * VOXEL_SIZE,
-                    3.5f * VOXEL_SIZE
-            );
-
-            pullRadius = 20.0f * VOXEL_SIZE;
-        }
+        const glm::mat4 view = glm::lookAt(
+                cameraPos,
+                cameraPos + getCameraFront(),
+                characterController->getUpDirection()
+        );
 
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -5233,52 +5283,92 @@ bool Game::shouldKeepChunkResident(
 
         spellPreviewShader->use();
 
-        float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
-        int maxVoxels = (int)((4.0f * 70.0f) / voxelVolume);
-        maxVoxels = glm::clamp(maxVoxels, 5, 200);
+        spellPreviewShader->setFloat("uFillRatio", 0.5f);
 
-        std::vector<uint32_t> excludedSpellMats{7, 9};
-        int available = estimateAvailableVoxels(center, pullRadius, excludedSpellMats, 1, maxVoxels);
-        float fillRatio = maxVoxels > 0 ? (float)available / (float)maxVoxels : 1.0f;
+        spellPreviewShader->setVec3(
+                "uLowColor",
+                glm::vec3(0.4f, 0.75f, 1.0f)
+        );
 
-        spellPreviewShader->setFloat("uFillRatio", fillRatio);
-        spellPreviewShader->setVec3("uLowColor", glm::vec3(1.0f, 0.2f, 0.2f));
-        spellPreviewShader->setVec3("uHighColor", glm::vec3(0.2f, 1.0f, 0.2f));
+        spellPreviewShader->setVec3(
+                "uHighColor",
+                glm::vec3(0.4f, 0.75f, 1.0f)
+        );
 
-        spellPreviewShader->setMatrix("pv", pv);
+        spellPreviewShader->setMatrix("pv", projection * view);
         spellPreviewShader->setFloat("uFormationAlpha", 0.35f);
 
-        if (previewMode == 0) {
+        if (formation.type == FormationType::SPHERE) {
             spellPreviewShader->setInt("uPreviewMode", 0);
-            spellPreviewShader->setVec3("uWallSize", glm::vec3(1.0f));
 
             glm::mat4 model(1.0f);
-            model = glm::translate(model, center);
-            model = glm::scale(model, glm::vec3(formationRadius));
+            model = glm::translate(model, formation.center);
+            model = glm::scale(model, glm::vec3(formation.radius));
+
             spellPreviewShader->setMatrix("model", model);
 
             glBindVertexArray(previewSphereVAO);
-            glDrawElements(GL_TRIANGLES, previewSphereIndexCount, GL_UNSIGNED_INT, 0);
+            glDrawElements(
+                    GL_TRIANGLES,
+                    previewSphereIndexCount,
+                    GL_UNSIGNED_INT,
+                    nullptr
+            );
+            glBindVertexArray(0);
+        } else if (formation.type == FormationType::CYLINDER) {
+            spellPreviewShader->setInt("uPreviewMode", 2);
+
+            glm::mat4 model =
+                    glm::translate(glm::mat4(1.0f), formation.center);
+
+            model = glm::scale(
+                    model,
+                    glm::vec3(
+                            formation.radius,
+                            formation.sizeY,
+                            formation.radius
+                    )
+            );
+
+            spellPreviewShader->setMatrix("model", model);
+
+            glBindVertexArray(previewCylinderVAO);
+            glDrawArrays(
+                    GL_TRIANGLES,
+                    0,
+                    previewCylinderVertexCount
+            );
             glBindVertexArray(0);
         } else {
             spellPreviewShader->setInt("uPreviewMode", 1);
-            spellPreviewShader->setVec3("uWallSize", glm::vec3(wallParams.sizeX, wallParams.sizeY, wallParams.sizeZ));
 
-            glm::vec3 forward = glm::normalize(wallParams.normal);
-            glm::vec3 up = glm::normalize(wallParams.up);
-            glm::vec3 right = glm::normalize(glm::cross(forward, up));
-            up = glm::normalize(glm::cross(right, forward));
+            glm::mat4 rotation(1.0f);
 
-            glm::mat4 rot(1.0f);
-            rot[0] = glm::vec4(right,   0.0f);
-            rot[1] = glm::vec4(up,      0.0f);
-            rot[2] = glm::vec4(forward, 0.0f);
+            if (formation.type == FormationType::WALL ||
+                formation.type == FormationType::PLATFORM) {
+                glm::vec3 forward = glm::normalize(formation.normal);
+                glm::vec3 up = glm::normalize(formation.up);
+                glm::vec3 right =
+                        glm::normalize(glm::cross(forward, up));
 
-            glm::mat4 model(1.0f);
-            model = glm::translate(glm::mat4(1.0f), wallParams.center)
-                    * rot
-                    * glm::scale(glm::mat4(1.0f),
-                                 glm::vec3(wallParams.sizeX, wallParams.sizeY, wallParams.sizeZ));
+                up = glm::normalize(glm::cross(right, forward));
+
+                rotation[0] = glm::vec4(right, 0.0f);
+                rotation[1] = glm::vec4(up, 0.0f);
+                rotation[2] = glm::vec4(forward, 0.0f);
+            }
+
+            const glm::mat4 model =
+                    glm::translate(glm::mat4(1.0f), formation.center) *
+                    rotation *
+                    glm::scale(
+                            glm::mat4(1.0f),
+                            glm::vec3(
+                                    formation.sizeX,
+                                    formation.sizeY,
+                                    formation.sizeZ
+                            )
+                    );
 
             spellPreviewShader->setMatrix("model", model);
 
@@ -7756,26 +7846,6 @@ bool Game::shouldKeepChunkResident(
         }
     }
 
-    void Game::recomputeSpellDerivedStats(SpellPreset& p)
-    {
-        float sizeFactor = (p.form == CraftForm::Sphere)
-                           ? p.radius
-                           : (p.width * 0.35f + p.height * 0.35f + p.thickness * 0.30f);
-
-        float materialFactor = 1.0f;
-        switch (p.material) {
-            case CraftMaterial::Rock:  materialFactor = 1.0f; break;
-            case CraftMaterial::Flesh: materialFactor = 0.9f; break;
-            case CraftMaterial::Lava:  materialFactor = 1.4f; break;
-        }
-
-        float typeFactor = (p.spellType == CraftSpellType::Projectile) ? 1.15f : 0.95f;
-        float rangeFactor = glm::clamp(p.range / 35.0f, 0.5f, 2.0f);
-
-        p.cooldown = glm::clamp(0.35f + sizeFactor * 0.22f * materialFactor * typeFactor, 0.2f, 8.0f);
-        p.materialCost = glm::clamp(4.0f + sizeFactor * 6.0f * materialFactor * rangeFactor, 1.0f, 999.0f);
-    }
-
     bool Game::isPointInsideFluid(const glm::vec3& worldPos) const
     {
         return sampleFluidDensityAtWorld(worldPos) >= 0.0f;
@@ -7949,32 +8019,5 @@ bool Game::shouldKeepChunkResident(
 
     SkillTreeUI Game::getSkillTree() {
         return skillTree;
-    }
-
-    Game::SpellModifiers Game::getSpellModifiers(uint64_t castMaterial) {
-        SpellModifiers m;
-        const auto env = characterController->getEnvironmentMaterial();
-
-        if (env.valid && env.id == 6u) {
-            if (env.fluid) m.range = 1.5f;
-            else m.radius = 1.5f;
-            if(skillTree.GetPage(3).skills[1].level>0)
-            {
-                m.radius*=2;
-                m.range*=2;
-            }
-            if(skillTree.GetPage(3).skills[9].level>0)
-            {
-                m.radius*=3;
-                m.range*=3;
-            }
-        }
-
-        if (castMaterial == 2u || castMaterial == 12u) {
-            m.materialCost = 0.6f;
-            m.radius *= 1.25f;
-        }
-
-        return m;
     }
 }

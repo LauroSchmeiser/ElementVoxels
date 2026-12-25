@@ -1,4 +1,9 @@
-#include "SpellCastAsync.h"
+//
+// All Rights Reserved by Lauro Schmeiser
+//
+
+#include "spellCastAsync.h"
+#include "SpellDefinition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -119,11 +124,16 @@ namespace gl3 {
 
         const float radiusSq = req.searchRadius * req.searchRadius;
 
-        float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
-        int maxVoxels = static_cast<int>((glm::pow(req.baseFormationParams.getBoundingRadius(),4)) / voxelVolume);
-        maxVoxels = clampi(maxVoxels, 10, 350);
-        const float costScale = glm::clamp(req.materialCostScale, 0.05f, 1.0f);
-        maxVoxels = glm::max(4, static_cast<int>(maxVoxels * costScale));
+        const float costScale = glm::clamp(
+                req.materialCostScale,
+                0.05f,
+                1.0f
+        );
+
+        int maxVoxels = spellVoxelLimit(
+                req.baseFormationParams.getBoundingRadius(),
+                costScale
+        );
 
         struct Candidate
         {
@@ -176,6 +186,10 @@ namespace gl3 {
                         {
                             const Voxel& v = cs.voxelsLinear[linearIndex(x,y,z)];
                             if (!v.isSolid()) continue;
+                            if (req.preserveFormation &&
+                                (v.density < 0.0f || v.material >= 20)) {
+                                continue;
+                            }
                             if (excluded.find(v.material) != excluded.end()) continue;
                             if (!(req.allowedTypeMask & (1u << v.type))) continue;
 
@@ -227,6 +241,10 @@ namespace gl3 {
                         {
                             const Voxel& v = cs.voxelsLinear[linearIndex(x,y,z)];
                             if (!v.isSolid()) continue;
+                            if (req.preserveFormation &&
+                                (v.density < 0.0f || v.material >= 20)) {
+                                continue;
+                            }
                             if (v.material != resolvedMaterial) continue;
                             if (!(req.allowedTypeMask & (1u << v.type))) continue;
 
@@ -332,56 +350,55 @@ namespace gl3 {
             constexpr float PI = 3.14159265358979323846f;
             const float minWorldDim = VOXEL_SIZE * 0.15f;
 
-            switch(adjusted.type)
-            {
-                case FormationType::SPHERE:
-                {
-                    /*float computedRadius = std::cbrt((3.0f / (4.0f * PI)) * ((desiredVolumeWorld/2) / packingEfficiency));
-                    float maxRadius = std::max(minWorldDim, adjusted.radius * 0.75f);
-                    float minRadius = minWorldDim;
-                    adjusted.radius = std::max(minRadius, std::min(computedRadius, maxRadius));*/
-                    float computedRadius = std::cbrt((3.0f / (4.0f * PI)) * (desiredVolumeWorld / packingEfficiency));
-                    float minRadius = minWorldDim;
+            if (!req.preserveFormation) {
+                switch (adjusted.type) {
+                    case FormationType::SPHERE: {
+                        /*float computedRadius = std::cbrt((3.0f / (4.0f * PI)) * ((desiredVolumeWorld/2) / packingEfficiency));
+                        float maxRadius = std::max(minWorldDim, adjusted.radius * 0.75f);
+                        float minRadius = minWorldDim;
+                        adjusted.radius = std::max(minRadius, std::min(computedRadius, maxRadius));*/
+                        float computedRadius = std::cbrt(
+                                (3.0f / (4.0f * PI)) * (desiredVolumeWorld / packingEfficiency));
+                        float minRadius = minWorldDim;
 
-                    // preserve requested size as an upper target, but don't shrink it unnecessarily
-                    adjusted.radius = std::max(adjusted.radius, std::max(minRadius, computedRadius));
-                    break;
+                        // preserve requested size as an upper target, but don't shrink it unnecessarily
+                        adjusted.radius = std::max(adjusted.radius, std::max(minRadius, computedRadius));
+                        break;
+                    }
+                    case FormationType::PLATFORM: {
+                        float area = desiredVolumeWorld / (adjusted.sizeY * packingEfficiency);
+                        float side = std::sqrt(std::max(0.0f, area));
+                        adjusted.sizeX = std::max(side, minWorldDim);
+                        adjusted.sizeZ = std::max(side, minWorldDim);
+                        break;
+                    }
+                    case FormationType::WALL: {
+                        float area = desiredVolumeWorld / (adjusted.sizeZ * packingEfficiency) * 40.0f;
+                        float side = std::sqrt(std::max(0.0f, area));
+                        adjusted.sizeX = std::max(side, minWorldDim);
+                        adjusted.sizeY = std::max(adjusted.sizeX * 0.75f, minWorldDim);
+                        break;
+                    }
+                    case FormationType::CUBE: {
+                        float side = std::cbrt(std::max(0.0f, desiredVolumeWorld / packingEfficiency));
+                        adjusted.sizeX = adjusted.sizeY = adjusted.sizeZ = std::max(side, minWorldDim);
+                        break;
+                    }
+                    case FormationType::CYLINDER: {
+                        float computedRadius = std::cbrt(
+                                (2.0f / (3.0f * PI)) * (desiredVolumeWorld / packingEfficiency));
+                        adjusted.radius = std::max(computedRadius, minWorldDim);
+                        adjusted.sizeY = std::max(adjusted.radius * 2.0f, minWorldDim);
+                        break;
+                    }
+                    default:
+                        break;
                 }
-                case FormationType::PLATFORM:
-                {
-                    float area = desiredVolumeWorld / (adjusted.sizeY * packingEfficiency);
-                    float side = std::sqrt(std::max(0.0f, area));
-                    adjusted.sizeX = std::max(side, minWorldDim);
-                    adjusted.sizeZ = std::max(side, minWorldDim);
-                    break;
-                }
-                case FormationType::WALL:
-                {
-                    float area = desiredVolumeWorld / (adjusted.sizeZ * packingEfficiency) * 40.0f;
-                    float side = std::sqrt(std::max(0.0f, area));
-                    adjusted.sizeX = std::max(side, minWorldDim);
-                    adjusted.sizeY = std::max(adjusted.sizeX * 0.75f, minWorldDim);
-                    break;
-                }
-                case FormationType::CUBE:
-                {
-                    float side = std::cbrt(std::max(0.0f, desiredVolumeWorld / packingEfficiency));
-                    adjusted.sizeX = adjusted.sizeY = adjusted.sizeZ = std::max(side, minWorldDim);
-                    break;
-                }
-                case FormationType::CYLINDER:
-                {
-                    float computedRadius = std::cbrt((2.0f / (3.0f * PI)) * (desiredVolumeWorld / packingEfficiency));
-                    adjusted.radius = std::max(computedRadius, minWorldDim);
-                    adjusted.sizeY = std::max(adjusted.radius * 2.0f, minWorldDim);
-                    break;
-                }
-                default:
-                    break;
             }
 
-            if(dominantType==3u) {adjusted.radius*=2.0f; adjusted.sizeX*2.0f;adjusted.sizeY*2.0f;adjusted.sizeZ*2.0f;}
-            ///Todo get info about skill unlock
+            if (!req.preserveFormation && dominantType == 3u) {
+                adjusted.radius *= 2.0f;
+            }
 
             adjusted.center = req.center;
 
@@ -436,6 +453,8 @@ namespace gl3 {
                 s.radius = 2.0f * VOXEL_SIZE;
                 s.depth  = 5.5f;
                 s.allowedTypeMask = req.allowedTypeMask;
+                s.filterMaterial = req.preserveFormation;
+                s.material = static_cast<uint32_t>(*resolvedMaterial);
                 stamps.push_back(s);
 
                 touched.push_back(c.chunkCoord);

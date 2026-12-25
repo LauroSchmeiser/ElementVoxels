@@ -23,14 +23,21 @@ float sdfBox(vec3 p, vec3 halfSize) {
     return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
 }
 
-// negative inside, positive outside
 float formationSdf() {
     if (uPreviewMode == 0) {
-
         return length(vLocalPos) - 1.0;
-    } else {
-        return sdfBox(vLocalPos, vec3(0.5));
     }
+
+    if (uPreviewMode == 2) {
+        vec2 d = abs(
+        vec2(length(vLocalPos.xz), vLocalPos.y)
+        ) - vec2(1.0, 0.5);
+
+        return length(max(d, vec2(0.0))) +
+        min(max(d.x, d.y), 0.0);
+    }
+
+    return sdfBox(vLocalPos, vec3(0.5));
 }
 
 void main() {

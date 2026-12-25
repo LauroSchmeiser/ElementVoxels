@@ -1,5 +1,5 @@
 //
-// Created by lauro on 24/12/2026.
+// All Rights Reserved by Lauro Schmeiser
 //
 
 #include "SpellcraftUI.h"
@@ -91,7 +91,239 @@ namespace gl3 {
             );
         }
 
-        void drawEditor(SpellcraftPreset& p, int category) {
+        void drawFormationPreview(
+                const SpellDefinition& definition,
+                ImDrawList* draw,
+                const ImVec2& center,
+                float radius
+        ) {
+            const auto resolved = resolveSpellDefinition(
+                    definition,
+                    glm::vec3(0.0f),
+                    glm::vec3(0.0f, 0.0f, -1.0f)
+            );
+
+            const auto& form = resolved.formation;
+
+            if (radius <= 0.0f) return;
+
+            draw->PushClipRect(
+                    ImVec2(center.x - radius, center.y - radius),
+                    ImVec2(center.x + radius, center.y + radius),
+                    true
+            );
+
+            const float maxRadius = 3.0f * VOXEL_SIZE;
+
+            const float pixels =
+                    std::max(0.0f, radius - 14.0f) /
+                    (maxRadius * 1.65f);
+
+            const ImU32 guide = IM_COL32(120, 143, 160, 55);
+            const ImU32 shape = IM_COL32(112, 209, 250, 255);
+            const ImU32 motion = IM_COL32(137, 226, 190, 230);
+
+            const auto project = [&](const glm::vec3& point) {
+                return ImVec2(
+                        center.x + (point.x - point.z) * 0.7071f * pixels,
+                        center.y + (
+                                           (point.x + point.z) * 0.3536f -
+                                           point.y * 0.8660f
+                                   ) * pixels
+                );
+            };
+
+            const auto line = [&](
+                    const glm::vec3& a,
+                    const glm::vec3& b,
+                    ImU32 color,
+                    float thickness
+            ) {
+                draw->AddLine(
+                        project(a),
+                        project(b),
+                        color,
+                        thickness
+                );
+            };
+
+            const auto box = [&](
+                    const glm::vec3& half,
+                    ImU32 color,
+                    float thickness
+            ) {
+                glm::vec3 vertices[8];
+
+                for (int i = 0; i < 8; ++i) {
+                    vertices[i] = glm::vec3(
+                            (i & 1) ? half.x : -half.x,
+                            (i & 2) ? half.y : -half.y,
+                            (i & 4) ? half.z : -half.z
+                    );
+                }
+
+                for (int i = 0; i < 8; ++i) {
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if ((i & (1 << axis)) == 0) {
+                            line(
+                                    vertices[i],
+                                    vertices[i | (1 << axis)],
+                                    color,
+                                    thickness
+                            );
+                        }
+                    }
+                }
+            };
+
+            const auto ring = [&](
+                    int plane,
+                    float radius,
+                    float offset,
+                    ImU32 color
+            ) {
+                constexpr int segments = 48;
+                constexpr float twoPi = 6.28318530718f;
+
+                glm::vec3 previous(0.0f);
+
+                for (int i = 0; i <= segments; ++i) {
+                    const float angle =
+                            twoPi * static_cast<float>(i) / segments;
+
+                    const float a = std::cos(angle) * radius;
+                    const float b = std::sin(angle) * radius;
+
+                    const glm::vec3 point =
+                            plane == 0 ? glm::vec3(a, offset, b) :
+                            plane == 1 ? glm::vec3(a, b, offset) :
+                            glm::vec3(offset, a, b);
+
+                    if (i > 0) {
+                        line(previous, point, color, 1.7f);
+                    }
+
+                    previous = point;
+                }
+            };
+
+            box(glm::vec3(maxRadius), guide, 1.0f);
+
+            switch (form.type) {
+                case FormationType::SPHERE:
+                    ring(0, form.radius, 0.0f, shape);
+                    ring(1, form.radius, 0.0f, shape);
+                    ring(2, form.radius, 0.0f, shape);
+                    break;
+
+                case FormationType::WALL:
+                case FormationType::PLATFORM:
+                case FormationType::CUBE:
+                    box(
+                            glm::vec3(
+                                    form.sizeX,
+                                    form.sizeY,
+                                    form.sizeZ
+                            ) * 0.5f,
+                            shape,
+                            2.0f
+                    );
+                    break;
+
+                case FormationType::CYLINDER: {
+                    const float halfHeight = form.sizeY * 0.5f;
+
+                    ring(0, form.radius, -halfHeight, shape);
+                    ring(0, form.radius, halfHeight, shape);
+
+                    constexpr int sides = 8;
+                    constexpr float twoPi = 6.28318530718f;
+
+                    for (int i = 0; i < sides; ++i) {
+                        const float angle =
+                                twoPi * static_cast<float>(i) / sides;
+
+                        const float x = std::cos(angle) * form.radius;
+                        const float z = std::sin(angle) * form.radius;
+
+                        line(
+                                glm::vec3(x, -halfHeight, z),
+                                glm::vec3(x, halfHeight, z),
+                                shape,
+                                1.7f
+                        );
+                    }
+                    break;
+                }
+
+                default:
+                    break;
+            }
+
+            const float trackWidth = std::max(0.0f, radius * 1.2f);
+            const float left = center.x - trackWidth * 0.5f;
+            const float right = center.x + trackWidth * 0.5f;
+            const float y = center.y + radius - 6.0f;
+
+            if (resolved.physicsEnabled && trackWidth >= 20.0f) {
+                draw->AddLine(
+                        ImVec2(left, y),
+                        ImVec2(right, y),
+                        motion,
+                        1.5f
+                );
+
+                draw->AddLine(
+                        ImVec2(right, y),
+                        ImVec2(right - 6.0f, y - 4.0f),
+                        motion,
+                        1.5f
+                );
+
+                draw->AddLine(
+                        ImVec2(right, y),
+                        ImVec2(right - 6.0f, y + 4.0f),
+                        motion,
+                        1.5f
+                );
+
+                const float phase = static_cast<float>(
+                        std::fmod(ImGui::GetTime() * 0.6, 1.0)
+                );
+
+                draw->AddCircleFilled(
+                        ImVec2(left + phase * trackWidth, y),
+                        3.0f,
+                        motion,
+                        12
+                );
+            } else {
+                draw->AddCircleFilled(
+                        ImVec2(center.x, y),
+                        3.0f,
+                        motion,
+                        12
+                );
+            }
+
+            draw->PopClipRect();
+
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const float dx = mouse.x - center.x;
+            const float dy = mouse.y - center.y;
+
+            if (ImGui::IsWindowHovered() &&
+                dx * dx + dy * dy < radius * radius) {
+                ImGui::SetTooltip(
+                        "Base size relative to maximum\n%s",
+                        resolved.physicsEnabled
+                        ? "Projectile: cast direction"
+                        : "Static: in place"
+                );
+            }
+        }
+
+        void drawEditor(SpellDefinition& p, int category) {
             static const char* castModes[] = {
                     "Standard", "Continuous", "Focused"
             };
@@ -101,7 +333,7 @@ namespace gl3 {
             };
 
             static const char* motions[] = {
-                    "Static", "Projectile", "Orbit"
+                    "Static", "Projectile"
             };
 
             static const char* patterns[] = {
@@ -122,7 +354,7 @@ namespace gl3 {
 
             static const char* materials[] = {
                     "Stone", "Earth", "Sand", "Rock", "Metal",
-                    "Ice / Water", "Crystal", "Flesh / Blood", "Eye", "Lava"
+                    "Ice", "Crystal", "Flesh", "Eye", "Lava"
             };
 
             ImGui::PushItemWidth(-1.0f);
@@ -130,25 +362,40 @@ namespace gl3 {
             switch (category) {
                 case 0:
                     ImGui::TextUnformatted("CAST MODE");
+                    ImGui::BeginDisabled();
+
                     choices("##cast", p.castMode, castModes);
 
-                    ImGui::TextUnformatted("MASS  /  RADIUS");
+                    ImGui::TextUnformatted("MASS / RADIUS");
                     ImGui::SliderFloat(
-                            "##balance", &p.massBias, -1.0f, 1.0f, "%.2f"
+                            "##balance",
+                            &p.massBias,
+                            -1.0f,
+                            1.0f,
+                            "%.2f"
                     );
+
+                    ImGui::EndDisabled();
                     ImGui::TextDisabled(
-                            "More radius                         More mass"
+                            "Cast modes and mass balance are not implemented yet."
                     );
 
                     ImGui::TextUnformatted("SCALE");
                     ImGui::SliderFloat(
-                            "##scale", &p.scale, 0.0f, 1.0f, "%.2f"
+                            "##scale",
+                            &p.scale,
+                            0.0f,
+                            1.0f,
+                            "%.2f"
                     );
 
                     ImGui::Spacing();
                     ImGui::TextUnformatted("SOURCE MATERIALS");
                     ImGui::TextDisabled(
-                            "Included materials can be gathered for this spell."
+                            "One included material is gathered for each cast."
+                    );
+                    ImGui::TextDisabled(
+                            "Fluid gathering is not implemented yet."
                     );
 
                     for (std::size_t i = 0; i < p.materials.size(); ++i) {
@@ -166,32 +413,43 @@ namespace gl3 {
                 case 2:
                     ImGui::TextUnformatted("MOVEMENT");
                     choices("##motion", p.motion, motions);
+                    ImGui::TextDisabled("Orbit is not implemented yet.");
                     break;
 
                 case 3:
+                    ImGui::BeginDisabled();
                     ImGui::TextUnformatted("CAST PATTERN");
                     choices("##pattern", p.pattern, patterns);
-
                     if (p.pattern == SpellPattern::Multicast ||
                         p.pattern == SpellPattern::Sequence) {
                         ImGui::TextUnformatted("COPIES");
                         ImGui::SliderInt("##copies", &p.copies, 2, 8);
                     }
+                    ImGui::EndDisabled();
+                    ImGui::TextDisabled("Patterns are not implemented yet.");
                     break;
 
                 case 4:
+                    ImGui::BeginDisabled();
                     ImGui::TextUnformatted("MATERIAL STATE");
                     choices("##state", p.state, states);
+                    ImGui::EndDisabled();
+                    ImGui::TextDisabled("States are not implemented yet.");
                     break;
 
                 case 5:
+                    ImGui::BeginDisabled();
                     ImGui::TextUnformatted("TRIGGER");
                     choices("##trigger", p.trigger, triggers);
 
                     if (p.trigger == SpellTrigger::Timer) {
                         ImGui::TextUnformatted("DELAY");
                         ImGui::SliderFloat(
-                                "##delay", &p.delay, 0.1f, 10.0f, "%.1f s"
+                                "##delay",
+                                &p.delay,
+                                0.1f,
+                                10.0f,
+                                "%.1f s"
                         );
                     } else if (p.trigger == SpellTrigger::Bounces) {
                         ImGui::TextUnformatted("BOUNCES");
@@ -200,63 +458,16 @@ namespace gl3 {
 
                     ImGui::TextUnformatted("EFFECT");
                     choices("##reaction", p.reaction, reactions);
+                    ImGui::EndDisabled();
+
+                    ImGui::TextDisabled(
+                            "Triggers and reactions are not implemented yet."
+                    );
                     break;
             }
 
             ImGui::PopItemWidth();
         }
-
-        void stat(const char* label, float value, float width, ImU32 color) {
-            ImGui::BeginGroup();
-
-            ImGui::TextDisabled("%s", label);
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
-
-            char text[8];
-            std::snprintf(
-                    text,
-                    sizeof(text),
-                    "%d",
-                    static_cast<int>(value * 100.0f + 0.5f)
-            );
-
-            ImGui::ProgressBar(value, ImVec2(width, 32.0f), text);
-
-            ImGui::PopStyleColor();
-            ImGui::EndGroup();
-        }
-    }
-
-    SpellcraftPreview previewSpellcraft(const SpellcraftPreset& p) {
-        const float mass =
-                0.48f + 0.22f * p.massBias + 0.18f * (p.scale - 0.5f);
-
-        const float radius =
-                0.48f - 0.22f * p.massBias + 0.24f * (p.scale - 0.5f);
-
-        float speed = p.motion == SpellMotion::Static
-                      ? 0.0f
-                      : (p.motion == SpellMotion::Orbit ? 0.35f : 0.65f);
-
-        if (p.motion != SpellMotion::Static) {
-            if (p.castMode == SpellCastMode::Focused) speed += 0.10f;
-            if (p.state == SpellState::Dense) speed -= 0.08f;
-        }
-
-        const int copies = p.pattern == SpellPattern::Single
-                           ? 1
-                           : (p.pattern == SpellPattern::Mirror ? 2 : p.copies);
-
-        const float cost =
-                (0.12f + mass * 0.30f + radius * 0.18f) *
-                (1.0f + 0.18f * static_cast<float>(copies - 1));
-
-        return {
-                clamp01(mass),
-                clamp01(radius),
-                clamp01(speed),
-                clamp01(cost)
-        };
     }
 
     void SpellcraftUI::draw(SpellcraftLoadout& loadout, float height) {
@@ -270,19 +481,45 @@ namespace gl3 {
         );
 
         ImGui::SetWindowFontScale(1.35f);
-        ImGui::TextDisabled("YOUR SPELLBOOK");
+        const char* slotsLabel = "SELECT SPELL SLOT";
+        const float labelWidth = ImGui::CalcTextSize(slotsLabel).x;
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+
+        ImGui::SetCursorPosX(
+                ImGui::GetCursorPosX() + std::max(0.0f, (availableWidth - labelWidth) * 0.5f)
+        );
+        ImGui::TextDisabled("%s", slotsLabel);
+
+        const float slotSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float slotWidth = std::min(
+                180.0f,
+                std::max(1.0f, (availableWidth - slotSpacing * 2.0f) / 3.0f)
+        );
+
+        const float slotsWidth = slotWidth * 3.0f + slotSpacing * 2.0f;
+        ImGui::SetCursorPosX(
+                ImGui::GetCursorPosX() + std::max(0.0f, (availableWidth - slotsWidth) * 0.5f)
+        );
 
         for (std::size_t i = 0; i < loadout.size(); ++i) {
             if (i != 0) ImGui::SameLine();
 
             char label[32];
-            std::snprintf(label, sizeof(label), "SPELL %zu", i + 1);
+            static const char* keys[] = {"RMB", "R", "F"};
+
+            std::snprintf(
+                    label,
+                    sizeof(label),
+                    "SPELL %zu (%s)",
+                    i + 1,
+                    keys[i]
+            );
 
             if (ImGui::Selectable(
                     label,
                     selectedPreset == i,
                     0,
-                    ImVec2(100.0f, 26.0f)
+                    ImVec2(145.0f, 26.0f)
             )) {
                 if (selectedPreset != i) {
                     selectedPreset = i;
@@ -292,7 +529,7 @@ namespace gl3 {
             }
         }
 
-        SpellcraftPreset& current = loadout[selectedPreset];
+        SpellDefinition& current = loadout[selectedPreset];
 
         const float statsHeight = 100.0f;
         const float bookHeight = std::max(
@@ -358,7 +595,8 @@ namespace gl3 {
 
         zoom = std::min(1.0f, zoom + ImGui::GetIO().DeltaTime * 5.0f);
 
-        const float footerHeight = ImGui::GetFrameHeightWithSpacing();
+        const float footerHeight = ImGui::GetFrameHeightWithSpacing() * 2.0f;
+
         const float pageHeight = std::max(
                 80.0f,
                 ImGui::GetContentRegionAvail().y - footerHeight
@@ -409,11 +647,11 @@ namespace gl3 {
                 1.0f
         );
 
-        slotsDraw->AddCircleFilled(
+        drawFormationPreview(
+                current,
+                slotsDraw,
                 center,
-                nodeRadius * 0.40f,
-                IM_COL32(225, 203, 171, 120),
-                32
+                std::max(0.0f, orbit - nodeRadius - 5.0f)
         );
 
         for (int i = 0; i < 6; ++i) {
@@ -505,54 +743,107 @@ namespace gl3 {
         ImGui::EndChild();
         ImGui::PopStyleColor();
 
-        const float buttonWidth = 100.0f;
-        const float buttonsWidth = buttonWidth * 2.0f + spacing;
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float padding = ImGui::GetStyle().FramePadding.x * 2.0f;
+
+        const float prevDisciplineWidth =
+                ImGui::CalcTextSize("< Previous discipline").x + padding;
+        const float nextDisciplineWidth =
+                ImGui::CalcTextSize("Next discipline >").x + padding;
 
         ImGui::SetCursorPosX(
                 std::max(
                         ImGui::GetCursorPosX(),
-                        ImGui::GetWindowContentRegionMax().x - buttonsWidth
+                        ImGui::GetWindowContentRegionMax().x -
+                        prevDisciplineWidth - gap - nextDisciplineWidth
                 )
         );
 
         ImGui::BeginDisabled(selectedCategory <= 0);
-
-        if (ImGui::Button("< Previous", ImVec2(buttonWidth, 0.0f))) {
+        if (ImGui::Button(
+                "< Previous discipline",
+                ImVec2(prevDisciplineWidth, 0.0f)
+        )) {
             --selectedCategory;
             zoom = 0.0f;
         }
-
         ImGui::EndDisabled();
+
         ImGui::SameLine();
 
         ImGui::BeginDisabled(selectedCategory >= 5);
-
-        if (ImGui::Button("Next >", ImVec2(buttonWidth, 0.0f))) {
+        if (ImGui::Button(
+                "Next discipline >",
+                ImVec2(nextDisciplineWidth, 0.0f)
+        )) {
             ++selectedCategory;
             zoom = 0.0f;
         }
+        ImGui::EndDisabled();
 
+        const float prevSpellWidth =
+                ImGui::CalcTextSize("< Previous spell").x + padding;
+        const float nextSpellWidth =
+                ImGui::CalcTextSize("Next spell >").x + padding;
+
+        ImGui::BeginDisabled(selectedPreset == 0);
+        if (ImGui::Button("< Previous spell", ImVec2(prevSpellWidth, 0.0f))) {
+            --selectedPreset;
+            selectedCategory = -1;
+            zoom = 0.0f;
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(
+                std::max(
+                        ImGui::GetCursorPosX(),
+                        ImGui::GetWindowContentRegionMax().x - nextSpellWidth
+                )
+        );
+
+        ImGui::BeginDisabled(selectedPreset + 1 >= loadout.size());
+        if (ImGui::Button("Next spell >", ImVec2(nextSpellWidth, 0.0f))) {
+            ++selectedPreset;
+            selectedCategory = -1;
+            zoom = 0.0f;
+        }
         ImGui::EndDisabled();
 
         ImGui::EndChild();
 
-        const SpellcraftPreview preview = previewSpellcraft(current);
-
-        ImGui::Separator();
-        ImGui::TextDisabled("SPELL PROFILE  /  CONCEPT PREVIEW");
-
-        const float statWidth = std::max(
-                1.0f,
-                (ImGui::GetContentRegionAvail().x - spacing * 3.0f) / 4.0f
+        const ResolvedSpellDefinition preview = resolveSpellDefinition(
+                current,
+                glm::vec3(0),
+                glm::vec3(0, 0, -1)
         );
 
-        stat("MASS", preview.mass, statWidth, IM_COL32(235, 159, 87, 255));
-        ImGui::SameLine();
-        stat("RADIUS", preview.radius, statWidth, IM_COL32(102, 190, 242, 255));
-        ImGui::SameLine();
-        stat("SPEED", preview.speed, statWidth, IM_COL32(128, 224, 190, 255));
-        ImGui::SameLine();
-        stat("COST", preview.materialCost, statWidth, IM_COL32(242, 140, 150, 255));
+        ImGui::Separator();
+
+        ImGui::TextDisabled(
+                "BASE SPELL PROFILE / EXCLUDES ENVIRONMENT BONUSES"
+        );
+
+        ImGui::Text(
+                "Bounding radius: %.1f | Launch speed: %.1f | Voxel limit: %d",
+                preview.formation.getBoundingRadius(),
+                preview.launchSpeed,
+                spellVoxelLimit(
+                        preview.formation.getBoundingRadius(),
+                        preview.materialCostScale
+                )
+        );
+
+        ImGui::TextDisabled(
+                "Mass depends on collected material. Hold the cast key to preview."
+        );
+
+        if (!preview.hasSourceMaterials) {
+            ImGui::TextColored(
+                    ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
+                    "Enable at least one source material."
+            );
+        }
 
         ImGui::EndChild();
     }

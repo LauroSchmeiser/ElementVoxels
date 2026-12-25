@@ -8,7 +8,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "../Entities/LocalMarchingCubes.h"
-#include <amp_short_vectors.h>
+#include <map>
 #include <tracy/Tracy.hpp>
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
 
@@ -150,6 +150,42 @@ namespace gl3 {
         updateSpells(dt);
     }
 
+    void SpellSystem::castDefinition(
+            const ResolvedSpellDefinition& definition,
+            const glm::vec3& direction
+    ) {
+        if (!spellCastAsync || !ctx.chunks) {
+            std::cerr
+                    << "Cannot cast spell: spell system or world is unavailable\n";
+            return;
+        }
+
+        if (!definition.hasSourceMaterials) {
+            std::cerr
+                    << "Cannot cast spell: no source materials are enabled\n";
+            return;
+        }
+
+        SpellCastRequest req = buildSpellCastRequestSnapshot(
+                definition.formation.center,
+                definition.searchRadius,
+                0,
+                definition.strength,
+                definition.formation,
+                definition.allowedTypeMask
+        );
+
+        req.excludedMaterials = definition.excludedMaterials;
+        req.physicsEnabled = definition.physicsEnabled;
+        req.launchDir = direction;
+        req.launchSpeed = definition.launchSpeed;
+        req.lifetime = 20.0f;
+        req.materialCostScale = definition.materialCostScale;
+        req.preserveFormation = true;
+
+        spellCastAsync->enqueueOrReplaceQueued(std::move(req));
+    }
+
     void SpellSystem::castSphere(const glm::vec3 &center, float radius, uint64_t material, float strength,
                                  const glm::vec3 &direction, float searchRadius, uint32_t allowedTypeMask, float materialCostScale) {
         if (!spellCastAsync || !ctx.chunks) return;
@@ -255,7 +291,7 @@ namespace gl3 {
         SpellCastResult r;
         while (spellCastAsync->tryPopCompleted(r)) {
             if (!r.ok) {
-                //std::cout << "[SpellAsync] failed: " << r.debugMsg << "\n";
+                std::cerr << "[SpellAsync] " << r.debugMsg << "\n";
                 continue;
             }
 
@@ -471,12 +507,12 @@ namespace gl3 {
 
             if (arrivalRatio >= 0.8f) {
                 if (!s.isPhysicsEnabled) {
-                    queueAsyncFormationCreation(s, arrivalRatio);
+                    queueAsyncFormationCreation(s, 1.0f);
                 }
                 s.geometryCreated = true;
             } else if (arrivalRatio > 0.0005f) {
                 if (!s.isPhysicsEnabled) {
-                    createPartialFormation(s, arrivalRatio);
+                    queueAsyncFormationCreation(s, 1.0f);
                 }
             }
         }
@@ -1545,37 +1581,29 @@ namespace gl3 {
                                 spell.formationColor, (uint32_t) spell.targetMaterial,
                                 spell.dominantType);
         } else {
-            glm::vec3 halfBox = halfExtWorld;
+            for (int z = 0; z < d.volume.dims.z; ++z) {
+                for (int y = 0; y < d.volume.dims.y; ++y) {
+                    for (int x = 0; x < d.volume.dims.x; ++x) {
+                        const glm::vec3 worldPos =
+                                spell.center +
+                                glm::vec3(x, y, z) * d.voxelSize -
+                                centerLocal;
 
-            switch (spell.formationParams.type) {
-                case FormationType::CUBE:
-                    halfBox = glm::vec3(
-                            spell.formationParams.sizeX * 0.5f,
-                            spell.formationParams.sizeY * 0.5f,
-                            spell.formationParams.sizeZ * 0.5f
-                    );
-                    break;
-                case FormationType::PLATFORM:
-                case FormationType::WALL:
-                    halfBox = glm::vec3(
-                            spell.formationParams.sizeX * 0.5f,
-                            spell.formationParams.sizeY * 0.5f,
-                            spell.formationParams.sizeZ * 0.5f
-                    );
-                    break;
-                case FormationType::CYLINDER:
-                    halfBox = glm::vec3(
-                            spell.formationParams.radius,
-                            spell.formationParams.sizeY * 0.5f,
-                            spell.formationParams.radius
-                    );
-                    break;
-                default:
-                    break;
+                        auto& corner = d.volume.at(x, y, z);
+
+                        corner.density =
+                                spell.formationParams.evaluate(worldPos);
+
+                        if (corner.density >= -1.0f) {
+                            corner.color = spell.formationColor;
+                            corner.material = static_cast<uint32_t>(
+                                    spell.targetMaterial
+                            );
+                            corner.type = spell.dominantType;
+                        }
+                    }
+                }
             }
-
-            fillBox(d.volume, centerLocal, halfBox, spell.formationColor,
-                    (uint32_t) spell.targetMaterial, spell.dominantType);
         }
 
         d.meshDirty = true;

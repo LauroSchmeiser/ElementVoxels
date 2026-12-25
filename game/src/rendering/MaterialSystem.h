@@ -4,7 +4,7 @@
 #include <vector>
 #include <array>
 #include <filesystem>
-#include "../../stb_image_write.h"
+#include "../../../extern/stb_image_write.h"
 #include <future>
 #include <cstddef>
 

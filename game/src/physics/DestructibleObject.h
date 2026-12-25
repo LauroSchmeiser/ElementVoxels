@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../rendering/VoxelStructures.h"
-#include "../entities/EnemyVoxelVolume.h"
+#include "../Entities/EnemyVoxelVolume.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 

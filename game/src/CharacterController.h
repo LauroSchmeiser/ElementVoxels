@@ -235,7 +235,7 @@ namespace gl3 {
 
         void applyPullVelocity(const glm::vec3& deltaVelocity);
     private:
-        glm::vec3 CharacterController::sampleSmoothedSurfaceUp(const glm::vec3& worldPos) const;
+        glm::vec3 sampleSmoothedSurfaceUp(const glm::vec3& worldPos) const;
         PlayerBodyCollisionCallback playerBodyCollisionCallback;
         bool depenetrateSphere(glm::vec3& center, float sphereRadius, int maxIterations = 8) const;
         void enforceCameraClearance();
