@@ -271,45 +271,50 @@ namespace gl3 {
             const float right = center.x + trackWidth * 0.5f;
             const float y = center.y + radius - 6.0f;
 
-            if (resolved.physicsEnabled && trackWidth >= 20.0f) {
-                draw->AddLine(
-                        ImVec2(left, y),
-                        ImVec2(right, y),
+            if (definition.motion == SpellMotion::Orbit) {
+                const float orbitRadius = 4.0f + 3.0f *
+                                                 (std::clamp(definition.orbitRange, 1.0f, 10.0f) - 1.0f) / 9.0f;
+
+                const ImVec2 orbitCenter(center.x, y - orbitRadius);
+
+                draw->AddCircle(orbitCenter, orbitRadius, motion, 24, 1.2f);
+                draw->AddCircleFilled(orbitCenter, 1.5f, motion, 8);
+
+                const float angle = static_cast<float>(ImGui::GetTime() * 1.5);
+
+                draw->AddCircleFilled(
+                        ImVec2(
+                                orbitCenter.x + std::cos(angle) * orbitRadius,
+                                orbitCenter.y + std::sin(angle) * orbitRadius),
+                        2.5f,
                         motion,
-                        1.5f
-                );
+                        12);
+            } else if (definition.motion == SpellMotion::Projectile &&
+                       trackWidth >= 20.0f) {
+                draw->AddLine(ImVec2(left, y), ImVec2(right, y), motion, 1.5f);
 
                 draw->AddLine(
                         ImVec2(right, y),
                         ImVec2(right - 6.0f, y - 4.0f),
                         motion,
-                        1.5f
-                );
+                        1.5f);
 
                 draw->AddLine(
                         ImVec2(right, y),
                         ImVec2(right - 6.0f, y + 4.0f),
                         motion,
-                        1.5f
-                );
+                        1.5f);
 
-                const float phase = static_cast<float>(
-                        std::fmod(ImGui::GetTime() * 0.6, 1.0)
-                );
+                const float phase =
+                        static_cast<float>(std::fmod(ImGui::GetTime() * 0.6, 1.0));
 
                 draw->AddCircleFilled(
                         ImVec2(left + phase * trackWidth, y),
                         3.0f,
                         motion,
-                        12
-                );
+                        12);
             } else {
-                draw->AddCircleFilled(
-                        ImVec2(center.x, y),
-                        3.0f,
-                        motion,
-                        12
-                );
+                draw->AddCircleFilled(ImVec2(center.x, y), 3.0f, motion, 12);
             }
 
             draw->PopClipRect();
@@ -320,12 +325,16 @@ namespace gl3 {
 
             if (ImGui::IsWindowHovered() &&
                 dx * dx + dy * dy < radius * radius) {
-                ImGui::SetTooltip(
-                        "Base size relative to maximum\n%s",
-                        resolved.physicsEnabled
-                        ? "Projectile: cast direction"
-                        : "Static: in place"
-                );
+                const char* description =
+                        definition.motion == SpellMotion::Orbit
+                        ? (definition.orbitCenter == OrbitCenter::Player
+                           ? "Orbit: player"
+                           : "Orbit: cast point")
+                        : (definition.motion == SpellMotion::Projectile
+                           ? "Projectile: cast direction"
+                           : "Static: in place");
+
+                ImGui::SetTooltip("Base size relative to maximum\n%s", description);
             }
         }
 
@@ -339,7 +348,7 @@ namespace gl3 {
             };
 
             static const char* motions[] = {
-                    "Static", "Projectile"
+                    "Static", "Projectile", "Orbit"
             };
 
             static const char* patterns[] = {
@@ -419,7 +428,26 @@ namespace gl3 {
                 case 2:
                     ImGui::TextUnformatted("MOVEMENT");
                     choices("##motion", p.motion, motions);
-                    ImGui::TextDisabled("Orbit is not implemented yet.");
+
+                    if (p.motion == SpellMotion::Orbit) {
+                        static const char* centers[] = {
+                                "Player", "Cast point"
+                        };
+
+                        ImGui::TextUnformatted("ORBIT CENTER");
+                        choices("##orbitCenter", p.orbitCenter, centers);
+
+                        ImGui::TextUnformatted("ORBIT RANGE");
+                        ImGui::SliderFloat(
+                                "##orbitRange",
+                                &p.orbitRange,
+                                1.0f,
+                                10.0f,
+                                "%.1f x radius");
+
+                        ImGui::TextDisabled(
+                                "Center to pattern midpoint: (range + 1) x copy radius.");
+                    }
                     break;
 
                 case 3:
@@ -834,15 +862,22 @@ namespace gl3 {
                 "BASE SPELL PROFILE / EXCLUDES ENVIRONMENT BONUSES"
         );
 
-        ImGui::Text(
-                "Bounding radius: %.1f | Launch speed: %.1f | Voxel limit: %d",
-                preview.formation.getBoundingRadius(),
-                preview.launchSpeed,
-                spellVoxelLimit(
-                        preview.formation.getBoundingRadius(),
-                        preview.materialCostScale
-                )
-        );
+        if (current.motion == SpellMotion::Orbit) {
+            ImGui::Text(
+                    "Bounding radius: %.1f  |  Orbit speed: 0.8 rad/s  |  Voxel limit: %d",
+                    preview.formation.getBoundingRadius(),
+                    spellVoxelLimit(
+                            preview.formation.getBoundingRadius(),
+                            preview.materialCostScale));
+        } else {
+            ImGui::Text(
+                    "Bounding radius: %.1f  |  Launch speed: %.1f  |  Voxel limit: %d",
+                    preview.formation.getBoundingRadius(),
+                    preview.launchSpeed,
+                    spellVoxelLimit(
+                            preview.formation.getBoundingRadius(),
+                            preview.materialCostScale));
+        }
 
         ImGui::TextDisabled(
                 "Mass depends on collected material. Hold the cast key to preview."

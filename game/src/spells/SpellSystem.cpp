@@ -166,6 +166,11 @@ namespace gl3 {
             return;
         }
 
+        if (definition.orbitFollowsPlayer && !ctx.getPlayerPosition) {
+            std::cerr << "Cannot cast orbit spell: player position is unavailable\n";
+            return;
+        }
+
         SpellCastRequest req = buildSpellCastRequestSnapshot(
                 definition.formation.center,
                 definition.searchRadius,
@@ -177,6 +182,10 @@ namespace gl3 {
 
         req.excludedMaterials = definition.excludedMaterials;
         req.physicsEnabled = definition.physicsEnabled;
+        req.orbitEnabled = definition.orbitEnabled;
+        req.orbitFollowsPlayer = definition.orbitFollowsPlayer;
+        req.orbitAnchor = definition.orbitAnchor;
+        req.orbitUp = definition.orbitUp;
         req.launchDir = direction;
         req.launchSpeed = definition.launchSpeed;
         req.lifetime = 20.0f;
@@ -424,6 +433,11 @@ namespace gl3 {
         if (s.physicsBodyId != 0 && ctx.physics) {
             s.physicsBody = ctx.physics->getBodyById(s.physicsBodyId);
             if (s.physicsBody && s.isPhysicsEnabled) {
+                if (s.physicsBody->orbitActive &&
+                    s.orbitFollowsPlayer &&
+                    ctx.getPlayerPosition) {
+                    s.physicsBody->orbitAnchor = ctx.getPlayerPosition();
+                }
                 s.center = s.physicsBody->position;
                 s.formationParams.center = s.physicsBody->position;
             }
@@ -567,6 +581,17 @@ namespace gl3 {
 
             if (s.physicsBody) {
                 s.physicsBody->multicastGroup = s.multicastGroup;
+
+                if (s.orbitEnabled) {
+                    s.physicsBody->orbitActive = true;
+                    s.physicsBody->orbitUp = s.orbitUp;
+                    s.physicsBody->orbitOffset = s.center - s.orbitAnchor;
+
+                    s.physicsBody->orbitAnchor =
+                            s.orbitFollowsPlayer && ctx.getPlayerPosition
+                            ? ctx.getPlayerPosition()
+                            : s.orbitAnchor;
+                }
             }
         }
 
@@ -599,7 +624,10 @@ namespace gl3 {
                 body = ctx.physics->getBodyById(spellIt->physicsBodyId);
             }
 
-            if (spellIt->physicsBodyId != 0 && body && glm::length(body->velocity) < 0.5f) {
+            if (spellIt->physicsBodyId != 0 &&
+                body &&
+                !body->orbitActive &&
+                glm::length(body->velocity) < 0.5f) {
                 spellIt->markForRemoval = true;
             }
 
@@ -1042,13 +1070,14 @@ namespace gl3 {
                 spell.isPhysicsEnabled = true;
             }
 
-            if (spell.multicastGroup == 0) {
+            if (spell.multicastGroup == 0 && !spell.orbitEnabled) {
                 removeFormationVoxels(spell);
             }
+
             return;
         }
 
-        if (spell.multicastGroup != 0) {
+        if (spell.multicastGroup != 0 || spell.orbitEnabled) {
             const auto& form = spell.formationParams;
 
             glm::vec3 extents(

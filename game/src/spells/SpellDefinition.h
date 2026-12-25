@@ -14,6 +14,7 @@ namespace gl3 {
     enum class SpellCastMode { Standard, Continuous, Focused };
     enum class SpellShape { Sphere, Wall, Platform, Cube, Cylinder };
     enum class SpellMotion { Static, Projectile, Orbit };
+    enum class OrbitCenter { Player, CastPoint };
     enum class SpellPattern { Single, Multicast, Mirror, Sequence };
     enum class SpellAlignment { Horizontal, Vertical };
     enum class SpellState { Adaptive, Solid, Fluid, Dense, Viscous };
@@ -24,6 +25,8 @@ namespace gl3 {
         SpellCastMode castMode = SpellCastMode::Standard;
         SpellShape shape = SpellShape::Sphere;
         SpellMotion motion = SpellMotion::Projectile;
+        OrbitCenter orbitCenter = OrbitCenter::Player;
+        float orbitRange = 2.0f;
         SpellPattern pattern = SpellPattern::Single;
         SpellAlignment alignment = SpellAlignment::Horizontal;
         SpellState state = SpellState::Adaptive;
@@ -56,6 +59,11 @@ namespace gl3 {
         bool physicsEnabled = false;
         bool hasSourceMaterials = false;
         uint32_t allowedTypeMask = makeVoxelTypeMask({1, 2});
+        bool orbitEnabled = false;
+        bool orbitFollowsPlayer = false;
+        float orbitRange = 2.0f;
+        glm::vec3 orbitAnchor = glm::vec3(0.0f);
+        glm::vec3 orbitUp = glm::vec3(0, 1, 0);
     };
 
     inline int spellVoxelLimit(float boundingRadius, float costScale) {
@@ -136,6 +144,42 @@ namespace gl3 {
         }
 
         return forms;
+    }
+
+    inline void positionOrbitFormation(
+            ResolvedSpellDefinition& spell,
+            const glm::vec3& playerPosition,
+            const glm::vec3& direction,
+            const glm::vec3& upDirection) {
+        if (!spell.orbitEnabled) return;
+
+        spell.orbitUp = glm::dot(upDirection, upDirection) > 0.000001f
+                        ? glm::normalize(upDirection)
+                        : glm::vec3(0, 1, 0);
+
+        spell.orbitAnchor = spell.orbitFollowsPlayer
+                            ? playerPosition
+                            : spell.formation.center;
+
+        glm::vec3 radial = direction -
+                           spell.orbitUp * glm::dot(direction, spell.orbitUp);
+
+        if (glm::dot(radial, radial) < 0.000001f) {
+            const glm::vec3 reference = std::abs(spell.orbitUp.y) < 0.9f
+                                        ? glm::vec3(0, 1, 0)
+                                        : glm::vec3(1, 0, 0);
+
+            radial = glm::cross(spell.orbitUp, reference);
+        }
+
+        radial = glm::normalize(radial);
+
+        const float radius =
+                spellFormations(spell).front().getBoundingRadius();
+
+        spell.formation.center =
+                spell.orbitAnchor +
+                radial * radius * (spell.orbitRange + 1.0f);
     }
 
     inline ResolvedSpellDefinition resolveSpellDefinition(
@@ -221,10 +265,17 @@ namespace gl3 {
                              ? right
                              : glm::normalize(glm::cross(right, forward));
 
-        result.physicsEnabled =
-                definition.motion == SpellMotion::Projectile;
+        result.orbitEnabled = definition.motion == SpellMotion::Orbit;
 
-        result.launchSpeed = result.physicsEnabled
+        result.orbitFollowsPlayer =
+                result.orbitEnabled &&
+                definition.orbitCenter == OrbitCenter::Player;
+
+        result.orbitRange = std::clamp(definition.orbitRange, 1.0f, 10.0f);
+
+        result.physicsEnabled = definition.motion != SpellMotion::Static;
+
+        result.launchSpeed = definition.motion == SpellMotion::Projectile
                              ? result.strength * 120.0f * VOXEL_SIZE
                              : 0.0f;
 

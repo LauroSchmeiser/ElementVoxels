@@ -580,6 +580,9 @@ namespace gl3 {
         ctx.skillTree = &skillTree;
         ctx.worldToChunk = [](float w){ return worldToChunk(w); };
         ctx.getCameraFront = [this](){ return getCameraFront(); };
+        ctx.getPlayerPosition = [this]() {
+            return characterController->getPosition();
+        };
         ctx.getChunkMin = [this](const ChunkCoord& c){ return getChunkMin(c); };
         ctx.markChunkModified = [this](const ChunkCoord& c){ markChunkModified(c); };
         ctx.sampleNormalAtWorld = [this](const glm::vec3& p){ return sampleNormalAtWorld(p); };
@@ -5222,6 +5225,11 @@ bool Game::shouldKeepChunkResident(
         result.formation.sizeX *= sizeMultiplier;
         result.formation.sizeY *= sizeMultiplier;
         result.formation.sizeZ *= sizeMultiplier;
+        positionOrbitFormation(
+                result,
+                characterController->getPosition(),
+                direction,
+                characterController->getUpDirection());
 
         return result;
     }

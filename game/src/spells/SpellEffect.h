@@ -244,6 +244,11 @@ struct SpellEffect {
     uint64_t multicastGroup = 0;
     glm::vec3 initialVelocity = glm::vec3(0.0f);
 
+    bool orbitEnabled = false;
+    bool orbitFollowsPlayer = false;
+    glm::vec3 orbitAnchor = glm::vec3(0.0f);
+    glm::vec3 orbitUp = glm::vec3(0, 1, 0);
+
     bool physicsInitialized = false;
     float creationTime = 0.0f;
     float lifetime = 50.0f;

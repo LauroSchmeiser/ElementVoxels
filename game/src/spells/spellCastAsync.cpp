@@ -497,6 +497,11 @@ namespace gl3 {
             spell.formationRadius = adjusted.getBoundingRadius();
 
             spell.isPhysicsEnabled = req.physicsEnabled;
+            spell.orbitEnabled = req.orbitEnabled;
+            spell.orbitFollowsPlayer = req.orbitFollowsPlayer;
+            spell.orbitAnchor = req.orbitAnchor;
+            spell.orbitUp = req.orbitUp;
+
             if (req.physicsEnabled)
             {
                 spell.creationTime = 0.0f;

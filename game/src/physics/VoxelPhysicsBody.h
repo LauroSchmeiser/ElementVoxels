@@ -39,6 +39,11 @@ namespace gl3 {
     uint64_t id = 0;
     uint64_t multicastGroup = 0;
 
+    bool orbitActive = false;
+    glm::vec3 orbitAnchor = glm::vec3(0.0f);
+    glm::vec3 orbitUp = glm::vec3(0, 1, 0);
+    glm::vec3 orbitOffset = glm::vec3(0.0f);
+
     uint32_t material=0;
     int bodiesCanPassThrough = 0;
     bool stuck = false;

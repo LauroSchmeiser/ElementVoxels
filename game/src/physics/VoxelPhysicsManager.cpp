@@ -3,6 +3,7 @@
 #include "../Sounds/SoundManager.h"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <cmath>
 
 namespace gl3 {
 
@@ -413,6 +414,7 @@ namespace gl3 {
             }
 
             if (body->stuck) {
+                body->orbitActive = false;
                 body->velocity = glm::vec3(0.0f);
                 body->angularVelocity = glm::vec3(0.0f);
 
@@ -445,7 +447,30 @@ namespace gl3 {
             );
             }
 
-            if (body->inFluid) {
+            if (body->orbitActive && dt > 0.0f) {
+                constexpr float angularSpeed = 0.8f;
+                const float angle = angularSpeed * dt;
+                const float c = std::cos(angle);
+                const float s = std::sin(angle);
+                const glm::vec3 offset = body->orbitOffset;
+
+                body->orbitOffset =
+                        offset * c +
+                        glm::cross(body->orbitUp, offset) * s +
+                        body->orbitUp *
+                        glm::dot(body->orbitUp, offset) *
+                        (1.0f - c);
+
+                const glm::vec3 target = body->orbitAnchor + body->orbitOffset;
+                body->velocity = (target - body->position) / dt;
+
+                const float speed = glm::length(body->velocity);
+                constexpr float maxOrbitSpeed = 1000.0f;
+
+                if (speed > maxOrbitSpeed) {
+                    body->velocity *= maxOrbitSpeed / speed;
+                }
+            } else if (body->inFluid) {
                 const float fluidAmount = glm::clamp(fluid * fluidDensityScale, 0.0f, 1.0f);
                 const glm::vec3 up = -glm::normalize(gravity);
 
@@ -527,6 +552,7 @@ namespace gl3 {
                         const bool inEmissive = (chunk && chunk->inEmissiveList);
 
                         if (sphereIntersectsWorld(*body, p, n, pen) && !inEmissive) {
+                            body->orbitActive = false;
                             body->position = p;
 
                             float impactSpeed = glm::length(body->velocity);
@@ -563,6 +589,7 @@ namespace gl3 {
                             }
                         } else if(sphereIntersectsWorld(*body, p, n, pen))
                         {
+                            body->orbitActive = false;
                             body->position = p;
 
                             float impactSpeed = glm::length(body->velocity) * VOXEL_SIZE;
