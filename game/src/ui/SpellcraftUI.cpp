@@ -113,8 +113,8 @@ namespace gl3 {
                     true
             );
 
-            const float maxRadius = 3.0f * VOXEL_SIZE;
-            float displayRadius = maxRadius;
+            const float maxRadius = 50.0f * VOXEL_SIZE;
+                float displayRadius = maxRadius;
 
             for (const auto& form : forms) {
                 displayRadius = std::max(
@@ -222,6 +222,15 @@ namespace gl3 {
                     ring(2, form.radius, 0.0f, shape);
                     break;
 
+                case FormationType::HOLLOW_SPHERE:
+                    ring(0, form.radius, 0.0f, shape);
+                    ring(1, form.radius, 0.0f, shape);
+                    ring(2, form.radius, 0.0f, shape);
+                    ring(0, form.radius * form.innerRatio, 0.0f, shape);
+                    ring(1, form.radius * form.innerRatio, 0.0f, shape);
+                    ring(2, form.radius * form.innerRatio, 0.0f, shape);
+                    break;
+
                 case FormationType::WALL:
                 case FormationType::PLATFORM:
                 case FormationType::CUBE:
@@ -327,9 +336,7 @@ namespace gl3 {
                 dx * dx + dy * dy < radius * radius) {
                 const char* description =
                         definition.motion == SpellMotion::Orbit
-                        ? (definition.orbitCenter == OrbitCenter::Player
-                           ? "Orbit: player"
-                           : "Orbit: cast point")
+                        ? "Orbit: around target"
                         : (definition.motion == SpellMotion::Projectile
                            ? "Projectile: cast direction"
                            : "Static: in place");
@@ -344,7 +351,7 @@ namespace gl3 {
             };
 
             static const char* shapes[] = {
-                    "Sphere", "Wall", "Platform", "Cube", "Cylinder"
+                    "Sphere", "Wall", "Platform", "Cube", "Cylinder", "Hollow Sphere"
             };
 
             static const char* motions[] = {
@@ -352,7 +359,7 @@ namespace gl3 {
             };
 
             static const char* patterns[] = {
-                    "Single", "Multi"
+                    "Single", "Multi",  "Radial"
             };
 
             static const char* states[] = {
@@ -399,9 +406,12 @@ namespace gl3 {
                     ImGui::SliderFloat(
                             "##scale",
                             &p.scale,
-                            0.0f,
-                            1.0f,
+                            0.01f,
+                            30.0f,
                             "%.2f"
+                    );
+                    ImGui::TextDisabled(
+                            "Be aware that large scale also increases cost of this spell."
                     );
 
                     ImGui::Spacing();
@@ -423,21 +433,19 @@ namespace gl3 {
                 case 1:
                     ImGui::TextUnformatted("FORM");
                     choices("##shape", p.shape, shapes);
+                    if (p.shape == SpellShape::HollowSphere) {
+                        ImGui::TextUnformatted("WALL THICKNESS");
+                        ImGui::SliderFloat("##hollowThickness", &p.hollowThickness, 0.1f, 0.9f, "%.2f");
+                    }
                     break;
 
-                case 2:
+                case 2:{
                     ImGui::TextUnformatted("MOVEMENT");
                     choices("##motion", p.motion, motions);
 
                     if (p.motion == SpellMotion::Orbit) {
-                        static const char* centers[] = {
-                                "Player", "Cast point"
-                        };
-
-                        ImGui::TextUnformatted("ORBIT CENTER");
-                        choices("##orbitCenter", p.orbitCenter, centers);
-
                         ImGui::TextUnformatted("ORBIT RANGE");
+
                         ImGui::SliderFloat(
                                 "##orbitRange",
                                 &p.orbitRange,
@@ -448,8 +456,41 @@ namespace gl3 {
                         ImGui::TextDisabled(
                                 "Center to pattern midpoint: (range + 1) x copy radius.");
                     }
-                    break;
 
+                    static const char *targets[] = {
+                            "Player position",
+                            "Free targeting",
+                            "Enemy position",
+                            "Snap to surface",
+                            "Fixed distance"
+                    };
+
+                    ImGui::TextUnformatted("TARGETING");
+                    choices("##targeting", p.targeting, targets);
+
+                    if (p.targeting == TargetingType::FixedDistance) {
+                        ImGui::TextUnformatted("DISTANCE");
+
+                        ImGui::SliderFloat(
+                                "##targetDistance",
+                                &p.targetDistance,
+                                5.0f,
+                                700.0f,
+                                "%.0f");
+                    }
+
+                    if (p.targeting == TargetingType::EnemyPosition) {
+                        ImGui::TextDisabled(
+                                "Nearest visible enemy within 30 degrees; otherwise free targeting.");
+                    }
+
+                    if (p.targeting == TargetingType::SnapToSurface) {
+                        ImGui::TextDisabled(
+                                "Search near the free target; otherwise use the free target.");
+                    }
+
+                    break;
+            }
                 case 3:
                     ImGui::TextUnformatted("CAST PATTERN");
                     choices("##pattern", p.pattern, patterns);
@@ -465,8 +506,14 @@ namespace gl3 {
                         ImGui::TextUnformatted("ALIGNMENT");
                         choices("##alignment", p.alignment, alignments);
                     }
+                    if (p.pattern == SpellPattern::Radial) {
+                        ImGui::TextUnformatted("COPIES");
+                        ImGui::SliderInt("##radialCopies", &p.radialCopies, 5, 25);
+                        static const char* radialDirections[] = {"Outward", "Inward"};
+                        ImGui::TextUnformatted("DIRECTION");
+                        choices("##radialDirection", p.radialDirection, radialDirections);
+                    }
                     break;
-
                 case 4:
                     ImGui::BeginDisabled();
                     ImGui::TextUnformatted("MATERIAL STATE");

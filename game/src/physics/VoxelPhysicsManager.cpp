@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <tracy/Tracy.hpp>
+#define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
+
 namespace gl3 {
 
     VoxelPhysicsBody* VoxelPhysicsManager::createBody(
@@ -525,8 +528,10 @@ namespace gl3 {
                 if (totalDist > 1e-6f) {
                     glm::vec3 dir = delta / totalDist;
 
-                    const float stepLen = 0.1f * VOXEL_SIZE;
-                    const int   maxSteps = 100;
+                    TRACY_CPU_ZONE("VoxelPhysics::Steps");
+
+                    const float stepLen = 0.5f * VOXEL_SIZE;
+                    const int   maxSteps = 25;
 
                     int steps = (int)std::ceil(totalDist / stepLen);
                     steps = glm::clamp(steps, 1, maxSteps);
@@ -627,6 +632,8 @@ namespace gl3 {
             ++i;
         }
 
+        TRACY_CPU_ZONE("VoxelPhysics::Body-Body Collisions");
+
         //  body-body collisions
         std::vector<VoxelPhysicsBody*> activeBodies;
         activeBodies.reserve(bodies.size());
@@ -675,6 +682,8 @@ namespace gl3 {
             glm::vec3& outNormal,
             float& outPenetration)
     {
+        TRACY_CPU_ZONE("VoxelPhysics::Sphere Intersects world");
+
         glm::vec3 n = sampleNormal(center);
         if (glm::length(n) < 1e-8f) n = glm::vec3(0,1,0);
         n = glm::normalize(n);
@@ -818,6 +827,8 @@ namespace gl3 {
             const glm::vec3& normal,
             float penetration
     ) {
+        TRACY_CPU_ZONE("VoxelPhysics::Resolve Body-Body Collisions");
+
         float totalMass = bodyA.mass + bodyB.mass;
         float massRatioA = bodyB.mass / totalMass;
         float massRatioB = bodyA.mass / totalMass;
@@ -882,6 +893,7 @@ namespace gl3 {
     }
 
     float VoxelPhysicsManager::sampleFluidDensityTrilinear(const glm::vec3& worldPos) {
+        TRACY_CPU_ZONE("VoxelPhysics::sample Fluid Density");
         if (!chunkManager) return -1000.0f;
 
         const float chunkWorldSize = CHUNK_SIZE * VOXEL_SIZE;

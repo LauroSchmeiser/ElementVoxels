@@ -171,6 +171,11 @@ namespace gl3 {
             return;
         }
 
+        if (definition.orbitEnemyBodyId != 0 && !ctx.getEnemyPosition) {
+            std::cerr << "Cannot cast orbit spell: enemy lookup is unavailable\n";
+            return;
+        }
+
         SpellCastRequest req = buildSpellCastRequestSnapshot(
                 definition.formation.center,
                 definition.searchRadius,
@@ -184,6 +189,7 @@ namespace gl3 {
         req.physicsEnabled = definition.physicsEnabled;
         req.orbitEnabled = definition.orbitEnabled;
         req.orbitFollowsPlayer = definition.orbitFollowsPlayer;
+        req.orbitEnemyBodyId = definition.orbitEnemyBodyId;
         req.orbitAnchor = definition.orbitAnchor;
         req.orbitUp = definition.orbitUp;
         req.launchDir = direction;
@@ -192,6 +198,12 @@ namespace gl3 {
         req.materialCostScale = definition.materialCostScale;
         req.preserveFormation = true;
         req.formations = spellFormations(definition);
+        req.minVisualVoxelsPerCopy = definition.radial ? 3 : 1;
+        if (definition.radial) {
+            for (const glm::vec3& dir : spellRadialDirections(static_cast<int>(req.formations.size()))) {
+                req.formationDirections.push_back(definition.radialInward ? -dir : dir);
+            }
+        }
 
         spellCastAsync->enqueueOrReplaceQueued(std::move(req));
     }
@@ -328,9 +340,11 @@ namespace gl3 {
             std::vector<SpellEffect> spells;
             spells.reserve(count);
 
-            for (const auto& formation : r.formations) {
+            for (std::size_t c = 0; c < r.formations.size(); ++c) {
+                const auto& formation = r.formations[c];
                 SpellEffect spell = r.spell;
                 spell.ID = nextSpellID++;
+                if (c < r.formationVelocities.size()) spell.initialVelocity = r.formationVelocities[c];
                 spell.center = formation.center;
                 spell.formationParams = formation;
                 spell.radius = formation.getBoundingRadius();
@@ -437,6 +451,16 @@ namespace gl3 {
                     s.orbitFollowsPlayer &&
                     ctx.getPlayerPosition) {
                     s.physicsBody->orbitAnchor = ctx.getPlayerPosition();
+                }
+                if (s.physicsBody->orbitActive && s.orbitEnemyBodyId != 0) {
+                    glm::vec3 enemyPosition;
+
+                    if (ctx.getEnemyPosition &&
+                        ctx.getEnemyPosition(s.orbitEnemyBodyId, enemyPosition)) {
+                        s.physicsBody->orbitAnchor = enemyPosition;
+                    } else {
+                        s.physicsBody->orbitActive = false;
+                    }
                 }
                 s.center = s.physicsBody->position;
                 s.formationParams.center = s.physicsBody->position;
@@ -591,6 +615,17 @@ namespace gl3 {
                             s.orbitFollowsPlayer && ctx.getPlayerPosition
                             ? ctx.getPlayerPosition()
                             : s.orbitAnchor;
+
+                    if (s.orbitEnemyBodyId != 0) {
+                        glm::vec3 enemyPosition;
+
+                        if (ctx.getEnemyPosition &&
+                            ctx.getEnemyPosition(s.orbitEnemyBodyId, enemyPosition)) {
+                            s.physicsBody->orbitAnchor = enemyPosition;
+                        } else {
+                            s.physicsBody->orbitActive = false;
+                        }
+                    }
                 }
             }
         }
@@ -1041,7 +1076,8 @@ namespace gl3 {
     void SpellSystem::createPhysicsBodyForSpell(SpellEffect &spell) {
         if (!ctx.physics || spell.physicsBody != nullptr) return;
 
-        if (spell.formationParams.type == FormationType::SPHERE) {
+        if (spell.formationParams.type == FormationType::SPHERE ||
+            spell.formationParams.type == FormationType::HOLLOW_SPHERE) {
             float radius = spell.formationParams.radius;
 
             float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;

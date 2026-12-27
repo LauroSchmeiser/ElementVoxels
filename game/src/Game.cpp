@@ -583,6 +583,22 @@ namespace gl3 {
         ctx.getPlayerPosition = [this]() {
             return characterController->getPosition();
         };
+        ctx.getEnemyPosition = [this](uint64_t id, glm::vec3& position) {
+            if (!enemyManager || !voxelPhysics) return false;
+
+            const auto* enemy = enemyManager->findByBodyId(id);
+            auto* body = voxelPhysics->getBodyById(id);
+
+            if (!enemy ||
+                !body ||
+                enemy->inst.pendingRemoval ||
+                enemy->inst.hp <= 0.0f) {
+                return false;
+            }
+
+            position = body->position;
+            return true;
+        };
         ctx.getChunkMin = [this](const ChunkCoord& c){ return getChunkMin(c); };
         ctx.markChunkModified = [this](const ChunkCoord& c){ markChunkModified(c); };
         ctx.sampleNormalAtWorld = [this](const glm::vec3& p){ return sampleNormalAtWorld(p); };
@@ -823,7 +839,10 @@ namespace gl3 {
         updateImpactEffects(deltaTime);
         updateChunkBurns(deltaTime);
 
-        mainDispatcher.execute();
+        {
+            TRACY_CPU_ZONE("Game::Dispatcher");
+            mainDispatcher.execute();
+        }
     }
 
     void Game::renderGameplayFrame()
@@ -845,94 +864,96 @@ namespace gl3 {
         renderSpellPreview();
         renderSpellHeatTrails();
 
-        // 2) fluid pass - render to fluidFBO
-        glBindFramebuffer(GL_FRAMEBUFFER, fluidFBO);
-        glViewport(0, 0, windowWidth, windowHeight);
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glClearColor(0, 0, 0, 0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        renderFluids();
+            // 2) fluid pass - render to fluidFBO
+            glBindFramebuffer(GL_FRAMEBUFFER, fluidFBO);
+            glViewport(0, 0, windowWidth, windowHeight);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glClearColor(0, 0, 0, 0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            renderFluids();
 
-        // 3) final composite - render to compositeFBO
-        glBindFramebuffer(GL_FRAMEBUFFER, compositeFBO);
-        glViewport(0, 0, windowWidth, windowHeight);
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
+            // 3) final composite - render to compositeFBO
+            glBindFramebuffer(GL_FRAMEBUFFER, compositeFBO);
+            glViewport(0, 0, windowWidth, windowHeight);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
 
-        postShader->use();
+            postShader->use();
 
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, postColorTex);
-        postShader->setInt("uSceneColor", 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, postColorTex);
+            postShader->setInt("uSceneColor", 0);
 
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, postDepthTex);
-        postShader->setInt("uSceneDepth", 1);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, postDepthTex);
+            postShader->setInt("uSceneDepth", 1);
 
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, fluidColorTex);
-        postShader->setInt("uFluidColor", 2);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, fluidColorTex);
+            postShader->setInt("uFluidColor", 2);
 
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, fluidDepthTex);
-        postShader->setInt("uFluidDepth", 3);
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, fluidDepthTex);
+            postShader->setInt("uFluidDepth", 3);
 
-        glActiveTexture(GL_TEXTURE4);
-        glBindTexture(GL_TEXTURE_2D, fluidThicknessTex);
-        postShader->setInt("uFluidThickness", 4);
+            glActiveTexture(GL_TEXTURE4);
+            glBindTexture(GL_TEXTURE_2D, fluidThicknessTex);
+            postShader->setInt("uFluidThickness", 4);
 
-        postShader->setFloat("uNear", 0.1f);
-        postShader->setFloat("uFar", 500.0f);
+            postShader->setFloat("uNear", 0.1f);
+            postShader->setFloat("uFar", 500.0f);
 
-        bool inside = isPointInsideFluid(cameraPos);
-        postShader->setInt("uCameraInsideFluid", inside ? 1 : 0);
-        glm::vec3 currentFluidTint = sampleFluidColorAtWorld(cameraPos);
-        postShader->setVec3("uFluidFogColor", currentFluidTint);
-        postShader->setFloat("uFluidFogDensity", 0.1f);
+            bool inside = isPointInsideFluid(cameraPos);
+            postShader->setInt("uCameraInsideFluid", inside ? 1 : 0);
+            glm::vec3 currentFluidTint = sampleFluidColorAtWorld(cameraPos);
+            postShader->setVec3("uFluidFogColor", currentFluidTint);
+            postShader->setFloat("uFluidFogDensity", 0.1f);
 
-        glBindVertexArray(postVAO);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glBindVertexArray(0);
+            glBindVertexArray(postVAO);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
 
-        // 4) Post-processing chain (ping-pong)
-
-        GLuint currentTexture = compositeColorTex;
-        int ping = 0;
-
-
-        if(renderSpeedLines(currentTexture, postProcessFBO[ping]))
         {
-            currentTexture = postProcessColor[ping];
-            ping ^= 1;
+            TRACY_CPU_ZONE("Game::GameplayFrame:PostProcessing");
+
+            // 4) Post-processing chain (ping-pong)
+
+            GLuint currentTexture = compositeColorTex;
+            int ping = 0;
+
+
+            if (renderSpeedLines(currentTexture, postProcessFBO[ping])) {
+                currentTexture = postProcessColor[ping];
+                ping ^= 1;
+            }
+
+
+            if (renderDamageFeedback(currentTexture, postProcessFBO[ping])) {
+                currentTexture = postProcessColor[ping];
+                ping ^= 1;
+            }
+
+            // 5) Render final result to screen
+
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, windowWidth, windowHeight);
+
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            renderTextureToScreen(currentTexture);
+
+            renderGameplayUI();
+
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
         }
-
-
-        if(renderDamageFeedback(currentTexture, postProcessFBO[ping]))
-        {
-            currentTexture = postProcessColor[ping];
-            ping ^= 1;
-        }
-
-        // 5) Render final result to screen
-
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, windowWidth, windowHeight);
-
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        renderTextureToScreen(currentTexture);
-
-        renderGameplayUI();
-
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
     }
 
     void gl3::Game::beginGameplayPreload(bool newRun)
@@ -3911,7 +3932,9 @@ return ((cx & 0xFFF) << 20) | ((cy & 0xFFF) << 8) | (cz & 0xFF);
 
 void Game::updateImpactEffects(float dt)
 {
-for (auto& p : impactParticles) {
+    TRACY_CPU_ZONE("Game::updateImpactEffects");
+
+    for (auto& p : impactParticles) {
     if (!p.active) continue;
 
     p.age += dt;
@@ -5187,8 +5210,7 @@ bool Game::shouldKeepChunkResident(
         float sizeMultiplier = 1.0f;
         float rangeMultiplier = 1.0f;
 
-        const auto environment =
-                characterController->getEnvironmentMaterial();
+        const auto environment = characterController->getEnvironmentMaterial();
 
         if (environment.valid && environment.id == 6u) {
             if (environment.fluid) {
@@ -5208,15 +5230,180 @@ bool Game::shouldKeepChunkResident(
             }
         }
 
-        const RayCastResult hit =
-                rayCastFromCamera(5.0f * rangeMultiplier);
+        const auto& definition = spellcraftLoadout.at(slot);
+        const glm::vec3 playerPosition = characterController->getPosition();
 
-        const glm::vec3 center = hit.hit
-                                 ? hit.hitPosition
-                                 : cameraPos + direction * 35.0f * rangeMultiplier;
+        const auto freeTarget = [&]() {
+            const float maxDistance = 5.0f * rangeMultiplier;
+            const float step = VOXEL_SIZE * 0.25f;
+
+            if (sampleDensityAtWorld(cameraPos) >= 0.0f) {
+                return cameraPos;
+            }
+
+            float previous = 0.0f;
+
+            while (previous < maxDistance) {
+                const float distance = std::min(previous + step, maxDistance);
+
+                if (sampleDensityAtWorld(cameraPos + direction * distance) >= 0.0f) {
+                    float low = previous;
+                    float high = distance;
+
+                    for (int i = 0; i < 8; ++i) {
+                        const float mid = (low + high) * 0.5f;
+
+                        if (sampleDensityAtWorld(cameraPos + direction * mid) >= 0.0f) {
+                            high = mid;
+                        } else {
+                            low = mid;
+                        }
+                    }
+
+                    return cameraPos + direction * high;
+                }
+
+                previous = distance;
+            }
+
+            return cameraPos + direction * 35.0f * rangeMultiplier;
+        };
+
+        glm::vec3 center(0.0f);
+        uint64_t targetEnemyId = 0;
+
+        switch (definition.targeting) {
+            case TargetingType::PlayerPosition:
+                center = playerPosition;
+                break;
+
+            case TargetingType::FixedDistance:
+                center = playerPosition +
+                         direction *
+                         std::clamp(definition.targetDistance, 5.0f, 200.0f) *
+                         rangeMultiplier;
+                break;
+
+            case TargetingType::EnemyPosition: {
+                center = freeTarget();
+                float closestDistance = 1000.0f * rangeMultiplier;
+
+                if (enemyManager && voxelPhysics) {
+                    for (const auto& enemy : enemyManager->all()) {
+                        if (enemy.inst.hp <= 0.0f ||
+                            enemy.inst.pendingRemoval ||
+                            enemy.inst.bodyId == 0) {
+                            continue;
+                        }
+
+                        const auto* body =
+                                voxelPhysics->getBodyById(enemy.inst.bodyId);
+
+                        if (!body || !body->active) continue;
+
+                        const glm::vec3 delta = body->position - cameraPos;
+                        const float distance = glm::length(delta);
+
+                        if (distance < 0.001f ||
+                            distance >= closestDistance ||
+                            glm::dot(delta / distance, direction) < 0.8660254f) {
+                            continue;
+                        }
+
+                        const glm::vec3 ray = delta / distance;
+                        bool visible = true;
+
+                        for (float t = VOXEL_SIZE;
+                             t < distance - body->radius;
+                             t += VOXEL_SIZE * 0.5f) {
+                            if (sampleDensityAtWorld(cameraPos + ray * t) >= 0.0f) {
+                                visible = false;
+                                break;
+                            }
+                        }
+
+                        if (!visible) continue;
+
+                        closestDistance = distance;
+                        center = body->position;
+                        targetEnemyId = body->id;
+                    }
+                }
+
+                break;
+            }
+
+            case TargetingType::SnapToSurface: {
+                center = freeTarget();
+
+                const glm::vec3 origin = center;
+                const bool startsInside =
+                        sampleDensityAtWorld(origin) >= 0.0f;
+
+                const float step = VOXEL_SIZE * 0.5f;
+                const float maxDistance = VOXEL_SIZE * 4.0f;
+                float bestDistance = maxDistance + step;
+
+                for (int x = -1; x <= 1; ++x) {
+                    for (int y = -1; y <= 1; ++y) {
+                        for (int z = -1; z <= 1; ++z) {
+                            if (x == 0 && y == 0 && z == 0) continue;
+
+                            const glm::vec3 ray =
+                                    glm::normalize(glm::vec3(x, y, z));
+
+                            float previous = 0.0f;
+
+                            for (float distance = step;
+                                 distance <= maxDistance &&
+                                 previous < bestDistance;
+                                 distance += step) {
+                                const bool inside =
+                                        sampleDensityAtWorld(
+                                                origin + ray * distance) >= 0.0f;
+
+                                if (inside != startsInside) {
+                                    float low = previous;
+                                    float high = distance;
+
+                                    for (int i = 0; i < 8; ++i) {
+                                        const float mid = (low + high) * 0.5f;
+
+                                        const bool middleInside =
+                                                sampleDensityAtWorld(
+                                                        origin + ray * mid) >= 0.0f;
+
+                                        if (middleInside == startsInside) {
+                                            low = mid;
+                                        } else {
+                                            high = mid;
+                                        }
+                                    }
+
+                                    if (high < bestDistance) {
+                                        bestDistance = high;
+                                        center = origin + ray * high;
+                                    }
+
+                                    break;
+                                }
+
+                                previous = distance;
+                            }
+                        }
+                    }
+                }
+
+                break;
+            }
+
+            case TargetingType::FreeTargeting:
+                center = freeTarget();
+                break;
+        }
 
         auto result = resolveSpellDefinition(
-                spellcraftLoadout.at(slot),
+                definition,
                 center,
                 direction,
                 characterController->getUpDirection());
@@ -5225,9 +5412,16 @@ bool Game::shouldKeepChunkResident(
         result.formation.sizeX *= sizeMultiplier;
         result.formation.sizeY *= sizeMultiplier;
         result.formation.sizeZ *= sizeMultiplier;
+
+        result.orbitFollowsPlayer =
+                result.orbitEnabled &&
+                definition.targeting == TargetingType::PlayerPosition;
+
+        result.orbitEnemyBodyId =
+                result.orbitEnabled ? targetEnemyId : 0;
+
         positionOrbitFormation(
                 result,
-                characterController->getPosition(),
                 direction,
                 characterController->getUpDirection());
 
@@ -5305,7 +5499,7 @@ bool Game::shouldKeepChunkResident(
         spellPreviewShader->setFloat("uFormationAlpha", 0.35f);
 
         for (const FormationParams& formation : formations) {
-            if (formation.type == FormationType::SPHERE) {
+            if (formation.type == FormationType::SPHERE || formation.type == FormationType::HOLLOW_SPHERE) {
                 spellPreviewShader->setInt("uPreviewMode", 0);
 
                 glm::mat4 model(1.0f);
@@ -5315,13 +5509,18 @@ bool Game::shouldKeepChunkResident(
                 spellPreviewShader->setMatrix("model", model);
 
                 glBindVertexArray(previewSphereVAO);
-                glDrawElements(
-                        GL_TRIANGLES,
-                        previewSphereIndexCount,
-                        GL_UNSIGNED_INT,
-                        nullptr
-                );
+                glDrawElements(GL_TRIANGLES, previewSphereIndexCount, GL_UNSIGNED_INT, 0);
                 glBindVertexArray(0);
+
+                if (formation.type == FormationType::HOLLOW_SPHERE) {
+                    glm::mat4 innerModel(1.0f);
+                    innerModel = glm::translate(innerModel, formation.center);
+                    innerModel = glm::scale(innerModel, glm::vec3(formation.radius * formation.innerRatio));
+                    spellPreviewShader->setMatrix("model", innerModel);
+                    glBindVertexArray(previewSphereVAO);
+                    glDrawElements(GL_TRIANGLES, previewSphereIndexCount, GL_UNSIGNED_INT, 0);
+                    glBindVertexArray(0);
+                }
             } else if (formation.type == FormationType::CYLINDER) {
                 spellPreviewShader->setInt("uPreviewMode", 2);
 

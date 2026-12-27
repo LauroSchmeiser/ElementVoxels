@@ -30,6 +30,8 @@ namespace gl3 {
         float materialCostScale = 1.0f;
         FormationParams baseFormationParams;
         std::vector<FormationParams> formations;
+        std::vector<glm::vec3> formationDirections;
+        int minVisualVoxelsPerCopy = 1;
         bool preserveFormation = false;
 
         // --- Physics snapshot (captured on main thread at cast time) ---
@@ -42,6 +44,7 @@ namespace gl3 {
         bool orbitFollowsPlayer = false;
         glm::vec3 orbitAnchor = glm::vec3(0.0f);
         glm::vec3 orbitUp = glm::vec3(0, 1, 0);
+        uint64_t orbitEnemyBodyId = 0;
 
         uint32_t allowedTypeMask = kAllVoxelTypesMask;
 
@@ -62,6 +65,7 @@ namespace gl3 {
 
         SpellEffect spell;
         std::vector<FormationParams> formations;
+        std::vector<glm::vec3> formationVelocities;
         std::vector<AnimatedVoxel> visualVoxels;
 
         std::vector<CraterStampBatch::Stamp> craterStamps;
@@ -98,6 +102,8 @@ namespace gl3 {
         static glm::mat3 makeBasisFromNormalUp(glm::vec3 normal, glm::vec3 upHint);
 
         static glm::vec3 distSphere(size_t index, size_t total, const FormationParams &p);
+
+        static glm::vec3 distHollowSphere(size_t index, size_t total, const FormationParams &p);
 
         static glm::vec3 distWall(size_t index, size_t total, const FormationParams &p);
 

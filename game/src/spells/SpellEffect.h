@@ -26,6 +26,7 @@ enum class FormationType {
     CUBE,
     PYRAMID,
     CYLINDER,
+    HOLLOW_SPHERE,
     CUSTOM_SDF
 };
 typedef float (*SDFFunction)(const glm::vec3& p, void* userData);
@@ -40,6 +41,7 @@ struct FormationParams {
     float sizeY = 1.0f;
     float sizeZ = 1.0f;
     float radius = 1.0f;
+    float innerRatio = 0.5f;
 
     SDFFunction customSDF = nullptr;
     void *customUserData = nullptr; // Optional user data
@@ -51,6 +53,15 @@ struct FormationParams {
         params.type = FormationType::SPHERE;
         params.center = center;
         params.radius = radius;
+        return params;
+    }
+
+    static FormationParams HollowSphere(const glm::vec3 &center, float radius, float innerRatio = 0.5f) {
+        FormationParams params;
+        params.type = FormationType::HOLLOW_SPHERE;
+        params.center = center;
+        params.radius = radius;
+        params.innerRatio = innerRatio;
         return params;
     }
 
@@ -115,6 +126,10 @@ struct FormationParams {
         switch (type) {
             case FormationType::SPHERE:
                 return sphereSDF(localP);
+            case FormationType::HOLLOW_SPHERE: {
+                const float l = glm::length(localP);
+                return glm::min(radius - l, l - radius * innerRatio);
+            }
             case FormationType::PLATFORM:
                 return platformSDF(localP);
             case FormationType::WALL:
@@ -139,6 +154,8 @@ struct FormationParams {
     float getBoundingRadius() const {
         switch (type) {
             case FormationType::SPHERE:
+                return radius;
+            case FormationType::HOLLOW_SPHERE:
                 return radius;
             case FormationType::PLATFORM:
                 return glm::length(glm::vec3(sizeX, sizeY, sizeZ)) * 0.5f;
@@ -248,6 +265,7 @@ struct SpellEffect {
     bool orbitFollowsPlayer = false;
     glm::vec3 orbitAnchor = glm::vec3(0.0f);
     glm::vec3 orbitUp = glm::vec3(0, 1, 0);
+    uint64_t orbitEnemyBodyId = 0;
 
     bool physicsInitialized = false;
     float creationTime = 0.0f;

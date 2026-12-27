@@ -19,6 +19,7 @@ namespace gl3 {
         std::function<int(float)> worldToChunk;
         std::function<glm::vec3()> getCameraFront;
         std::function<glm::vec3()> getPlayerPosition;
+        std::function<bool(uint64_t, glm::vec3&)> getEnemyPosition;
 
         std::function<glm::vec3(const ChunkCoord&)> getChunkMin;
         std::function<void(const ChunkCoord&)> markChunkModified;

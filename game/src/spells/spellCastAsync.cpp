@@ -138,7 +138,7 @@ namespace gl3 {
         const std::size_t copyCount =
                 std::max<std::size_t>(1, req.formations.size());
 
-        maxVoxels = std::max(maxVoxels, static_cast<int>(2 * copyCount));
+        maxVoxels = std::max(maxVoxels, static_cast<int>(2 * copyCount * req.minVisualVoxelsPerCopy));
 
         struct Candidate
         {
@@ -155,8 +155,7 @@ namespace gl3 {
 
         int typeCounts[8] = {0};
 
-        const int kMinVoxelsToCast =
-                std::max(3, static_cast<int>(2 * copyCount));
+        const int kMinVoxelsToCast = std::max(3, static_cast<int>(2 * copyCount * req.minVisualVoxelsPerCopy));
 
         std::optional<uint64_t> resolvedMaterial;
         if (req.hasTargetMaterial) {
@@ -293,7 +292,7 @@ namespace gl3 {
             if ((int)candidates.size() > maxVoxels)
                 candidates.resize((size_t)maxVoxels);
 
-            if (candidates.size() < 2 * copyCount) {
+            if (candidates.size() < 2 * copyCount * req.minVisualVoxelsPerCopy) {
                 out.debugMsg = "Not enough eligible voxels for all multicast copies";
                 return out;
             }
@@ -429,6 +428,10 @@ namespace gl3 {
                         visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
                         break;
 
+                    case FormationType::HOLLOW_SPHERE:
+                        visual[i].targetPos = distHollowSphere(sampleIndex, sampleCount, target);
+                        break;
+
                     case FormationType::PLATFORM:
                         visual[i].targetPos = distPlatform(sampleIndex, sampleCount, target);
                         break;
@@ -499,6 +502,7 @@ namespace gl3 {
             spell.isPhysicsEnabled = req.physicsEnabled;
             spell.orbitEnabled = req.orbitEnabled;
             spell.orbitFollowsPlayer = req.orbitFollowsPlayer;
+            spell.orbitEnemyBodyId = req.orbitEnemyBodyId;
             spell.orbitAnchor = req.orbitAnchor;
             spell.orbitUp = req.orbitUp;
 
@@ -517,6 +521,10 @@ namespace gl3 {
             out.ok = true;
             out.spell = spell;
             out.formations = req.formations;
+            if (req.physicsEnabled && req.formationDirections.size() == req.formations.size()) {
+                for (const glm::vec3& dir : req.formationDirections)
+                    out.formationVelocities.push_back(glm::normalize(dir) * req.launchSpeed);
+            }
             out.visualVoxels = std::move(visual);
             out.craterStamps = std::move(stamps);
             out.touchedChunks = std::move(touched);
@@ -572,6 +580,20 @@ namespace gl3 {
         float x = std::cos(theta) * rAtY;
         float z = std::sin(theta) * rAtY;
         return p.center + glm::vec3(x,y,z) * p.radius;
+    }
+
+    glm::vec3 SpellCastAsync::distHollowSphere(size_t index, size_t total, const FormationParams& p)
+    {
+        if (total <= 1) return p.center;
+
+        const float goldenAngle = glm::pi<float>() * (3.0f - std::sqrt(5.0f));
+        const float t = (float)index / (float)(total - 1);
+        const float y = 1.0f - t * 2.0f;
+        const float rAtY = std::sqrt(std::max(0.0f, 1.0f - y * y));
+        const float theta = goldenAngle * (float)index;
+        const float shellT = halton((int)index + 1, 5);
+        const float r = p.radius * (p.innerRatio + (1.0f - p.innerRatio) * shellT);
+        return p.center + glm::vec3(std::cos(theta) * rAtY, y, std::sin(theta) * rAtY) * r;
     }
 
     glm::vec3 SpellCastAsync::distPlatform(size_t index, size_t total, const FormationParams& p)
