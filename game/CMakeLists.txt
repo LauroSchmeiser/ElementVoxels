@@ -36,6 +36,7 @@ target_link_libraries(${EXE_FILE} PRIVATE
         glm
         soloud
         imgui::imgui
+        meshoptimizer
 )
 
 # Set asset root definition

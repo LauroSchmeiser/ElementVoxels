@@ -67,6 +67,9 @@ namespace gl3 {
             bool hasPendingCount = false;
 
             uint32_t fluidVertexCount = 0;
+            uint32_t solidMeshVersion = 0;
+            uint32_t fluidMeshVersion = 0;
+
             GLuint fluidCounterReadbackBuffer = 0;
             GLsync fluidCounterFence = 0;
             bool hasPendingFluidCount = false;

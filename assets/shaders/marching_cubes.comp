@@ -29,8 +29,7 @@ layout(std430, binding = 0) readonly buffer Voxels { Voxel voxels[]; };
 layout(std430, binding = 1) readonly buffer EdgeTableSSBO { int edgeTable[256]; };
 layout(std430, binding = 2) readonly buffer TriTableSSBO { int flattenedTriTable[256*16]; };
 
-layout(std430, binding = 3) buffer Counter { uint vertexCounter; };
-
+layout(std430, binding = 3) buffer Counter { uint vertexCounter; uint requestedVertexCounter; };
 layout(std430, binding = 4) buffer Triangles { OutVertex verts[]; };
 
 layout(std430, binding = 5) buffer Indirect { DrawArraysIndirectCommand cmds[]; };
@@ -216,6 +215,7 @@ void main() {
     }
 
     uint vertexCountForCell = uint(triangleCount * 3);
+    atomicAdd(requestedVertexCounter, vertexCountForCell);
 
     uint localBase;
     if (!reserveVertices(vertexCountForCell, localBase)) {

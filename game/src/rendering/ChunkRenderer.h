@@ -7,7 +7,8 @@
 #include "../../../extern/robin_hood.h"
 #include "SunBillboard.h"
 #include <iostream>
-
+#include <future>
+#include <vector>
 
 namespace gl3 {
     class FixedGridChunkManager;
@@ -15,7 +16,7 @@ namespace gl3 {
 
         FixedGridChunkManager* chunkManager = nullptr;
         std::unique_ptr<Shader> marchingCubesShader;
-        std::unique_ptr<Shader> finalizeIndirectShader;
+        std::unique_ptr<Shader> commitChunkMeshShader;
 
         const int DIM = CHUNK_SIZE+2; //Chunk Size with a bit off padding for marching cubes
         size_t voxelCount = DIM * DIM * DIM; //How many voxels can be in one Chunk
@@ -25,7 +26,35 @@ namespace gl3 {
 
         GLuint globalChunkVertexBuffer = 0;
 
-        size_t vertLimit = 6000;
+        size_t vertLimit = 2500;
+
+        // Counter SSBO layout: [0] emitted vertices (capped), [1] requested vertices (uncapped).
+        static constexpr size_t COUNTER_BYTES = 2 * sizeof(uint32_t);
+
+        GLuint scratchVertexBuffer = 0;
+        uint32_t scratchMaxVerts = 0;
+        void commitScratchMesh(Chunk* chunk, bool fluid, bool keepOnOverflow);
+
+        struct OverflowJob {
+            enum class State { WaitingGpu, Simplifying };
+            Chunk* chunk = nullptr;
+            bool fluid = false;
+            uint32_t slot = 0;
+            uint32_t version = 0;
+            State state = State::WaitingGpu;
+            GLuint readback = 0;
+            GLsync fence = nullptr;
+            bool mapped = false;
+            std::future<std::vector<OutVertexStd430>> result;
+        };
+        static constexpr size_t MAX_OVERFLOW_JOBS = 2;
+        static constexpr GLintptr OVERFLOW_READBACK_VERTEX_OFFSET = 16;
+        std::vector<OverflowJob> overflowJobs;
+        std::vector<GLuint> freeOverflowReadbacks;
+
+        bool startOverflowJob(Chunk* chunk, bool fluid);
+        void pollOverflowJobs();
+        void applyOverflowResult(const OverflowJob& job, const std::vector<OutVertexStd430>& verts);
 
         struct VoxelUploadSlot {
             GLuint buffer = 0;
@@ -104,7 +133,7 @@ namespace gl3 {
         void setupLightSSBOs();
 
         void setupFluidBatchBuffers(int maxChunksGpu);
-        void generateFluidMesh(Chunk* chunk, int lodStep);
+        void generateFluidMesh(Chunk* chunk, int lodStep, bool hadSolidMesh = true);
         size_t FLUID_CHUNK_MAX_VERTS=0;
         std::unique_ptr<Shader> fluidMarchingCubesShader;
         GLuint globalFluidVertexBuffer = 0;
@@ -123,6 +152,8 @@ namespace gl3 {
         size_t CHUNK_MAX_VERTS = 0;
 
         bool tryRebuildChunkMeshes(Chunk *chunk, int lod);
+
+        std::vector<OutVertexStd430> simplifyTriangleSoup(const OutVertexStd430 *soup, size_t n, size_t maxVerts);
     };
 
 }
