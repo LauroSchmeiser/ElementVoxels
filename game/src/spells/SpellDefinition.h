@@ -44,7 +44,7 @@ namespace gl3 {
                                        }};
 
         float massBias = 0.0f;
-        float scale = 1.0f;
+        float scale = 0.5f;
         int copies = 3;
         int radialCopies = 10;
         RadialDirection radialDirection = RadialDirection::Outward;
@@ -333,7 +333,7 @@ namespace gl3 {
         ResolvedSpellDefinition result;
 
         const float radius = VOXEL_SIZE *
-                             (1.0f + 2.0f * std::clamp(definition.scale, 0.75f, 30.0f));
+                             (1.0f + 2.0f * std::clamp(definition.scale, 0.1f, 30.0f));
 
         const glm::vec3 forward =
                 glm::dot(direction, direction) > 0.000001f
@@ -436,9 +436,8 @@ namespace gl3 {
                               (result.radial && definition.motion == SpellMotion::Orbit);
         result.launchSpeed = launches ? result.strength * 120.0f * VOXEL_SIZE : 0.0f;
 
-        // Triggers need a physics body, so static constructs carry none
-        if (definition.motion != SpellMotion::Static &&
-            definition.trigger != SpellTrigger::None &&
+        // Static constructs carry it on a SpellAnchor
+        if (definition.trigger != SpellTrigger::None &&
             definition.reaction != SpellReaction::None) {
             auto payload = std::make_shared<SpellPayload>();
             payload->trigger = definition.trigger;

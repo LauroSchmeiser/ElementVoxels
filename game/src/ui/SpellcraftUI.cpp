@@ -113,7 +113,7 @@ namespace gl3 {
                     true
             );
 
-            const float maxRadius = 10.0f * VOXEL_SIZE; // zooms out only beyond this
+            const float maxRadius = 20.0f * VOXEL_SIZE; // zooms out only beyond this
                 float displayRadius = maxRadius;
 
             for (const auto& form : forms) {
@@ -433,7 +433,7 @@ namespace gl3 {
                     ImGui::SliderFloat(
                             "##scale",
                             &p.scale,
-                            0.75f,
+                            0.01f,
                             30.0f,
                             "%.2f"
                     );
@@ -612,7 +612,9 @@ namespace gl3 {
                                    p.pattern == SpellPattern::Multicast ? p.copies : 1));
                     }
                     if (p.motion == SpellMotion::Static) {
-                        ImGui::TextWrapped("Triggers need Projectile or Orbit movement.");
+                        ImGui::TextWrapped("Static: a Spell Anchor sits inside the construct and carries "
+                                           "the trigger. Collisions and material count hits by your "
+                                           "spell projectiles.");
                     }
                     break;
                 }

@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include "glm/detail/type_quat.hpp"
 #include <memory>
+#include <functional>
 
 namespace gl3 {
     struct PhysicsMeshData;
@@ -74,6 +75,12 @@ namespace gl3 {
     glm::vec3 contactNormal = glm::vec3(0.0f);
     glm::vec3 contactVelocity = glm::vec3(0.0f);
     uint32_t contactMaterial = 0xFFFFFFFFu;
+    // SpellAnchor: immovable carrier for a static construct's trigger.
+    // Ignores terrain, players and enemies; only spell projectiles touch it.
+    bool isAnchor = false;
+    float anchorExtent = 0.0f;                                    // construct bounding radius
+    std::function<bool(const glm::vec3&, float)> anchorHitTest;   // (point, reach) against the construct
+    uint64_t lastAnchorHit = 0;                                   // one hit per projectile and anchor
     bool shattered = false;       // physics removes the body, no voxels left behind
 };
 }

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "Game.h"
 #include "CharacterController.h"
+#include "VoxelCollision.h"
 
 
 namespace gl3 {
@@ -111,7 +112,8 @@ namespace gl3 {
 
         const Voxel& v = chunk->voxels(ix,iy,iz);
 
-        if (v.type == 0) return -1000.0f; // air
+        // Air keeps its own density, so the surface matches the rendered mesh
+        if (v.type == 0) return std::min(v.density, -1.0f);
         return v.density;
     }
 
@@ -273,120 +275,46 @@ namespace gl3 {
         return -glm::normalize(grad);
     }
 
+    static auto solidField(FixedGridChunkManager *chunkManager) {
+        return [chunkManager](const glm::ivec3 &corner) {
+            return getSolidDensityAtWorld(chunkManager, glm::vec3(corner) * VOXEL_SIZE);
+        };
+    }
+
     bool CharacterController::checkCollision(const glm::vec3 &testPosition,
                                              glm::vec3 &outNormal,
                                              float &outPenetration) const {
         if (!chunkManager) return false;
 
-        // Capsule center segment
-        float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
-        glm::vec3 up = getMovementUpDirection();
-        glm::vec3 p0 = testPosition - up * halfSegment;
-        glm::vec3 p1 = testPosition + up * halfSegment;
-        float segmentLength = glm::length(p1 - p0);
-
-        const float maxStep = VOXEL_SIZE * 0.5f;
-        int steps = 1;
-        if (segmentLength > 0.0f) steps = glm::clamp((int) std::ceil(segmentLength / maxStep), 2, 64);
-        else steps = 2;
-
-        float bestPen = -std::numeric_limits<float>::infinity();
-        glm::vec3 bestSamplePos = testPosition;
-        bool foundValidSample = false;
-
-        // find deepest penetration along center-line
-        for (int i = 0; i <= steps; ++i) {
-            float t = (steps > 0) ? (float) i / (float) steps : 0.0f;
-            glm::vec3 samplePos = glm::mix(p0, p1, t);
-
-            float sdf = sampleDensityAtWorld(chunkManager, samplePos);
-            float s = sdf - radius;
-
-            if (s > bestPen) {
-                bestPen = s;
-                bestSamplePos = samplePos;
-                foundValidSample = true;
-            }
-
-            if (bestPen > VOXEL_SIZE * 2.0f) break;
-        }
-
-        // NEW: More forgiving skin width
-        const float skinWidth = 0.01f * VOXEL_SIZE; // Reduced from 0.02f
-        if (!foundValidSample || !(bestPen > skinWidth)) {
+        const float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
+        const glm::vec3 up = getMovementUpDirection();
+        glm::vec3 normal = up;
+        float depth = 0.0f;
+        if (!voxelcollision::capsuleContact(solidField(chunkManager), VOXEL_SIZE,
+                                            testPosition - up * halfSegment,
+                                            testPosition + up * halfSegment,
+                                            radius, up, normal, depth)) {
             return false;
         }
-
-        // compute outward normal - but only use it if the sample point is NOT in fluid
-        glm::vec3 normal = sampleNormalAtWorld(chunkManager, bestSamplePos);
-        normal = glm::normalize(normal);
-
-        // smoothing
-        const float smoothEps = VOXEL_SIZE * 0.25f;
-        glm::vec3 n1 = sampleNormalAtWorld(chunkManager, bestSamplePos + normal * smoothEps);
-        glm::vec3 n2 = sampleNormalAtWorld(chunkManager, bestSamplePos - normal * smoothEps);
-        normal = glm::normalize(normal + 0.5f * n1 + 0.5f * n2);
-
-        // NEW: Max push limited by settings
-        float penetration = glm::min(bestPen, settings.collisionMaxPush);
+        if (depth <= 0.01f * VOXEL_SIZE) return false;
 
         outNormal = normal;
-        outPenetration = penetration;
-
+        outPenetration = glm::min(depth, settings.collisionMaxPush);
         return true;
     }
 
     bool CharacterController::checkIfGrounded() const {
         if (!chunkManager) return false;
 
-        glm::vec3 up = state.isSurfaceAdhered ? glm::normalize(state.adheredNormal)
-                                              : getMovementUpDirection();
-        glm::vec3 down = -up;
+        const glm::vec3 up = state.isSurfaceAdhered ? glm::normalize(state.adheredNormal)
+                                                    : getMovementUpDirection();
+        const float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
 
-        glm::vec3 tangentA;
-        if (std::abs(up.y) < 0.99f)
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(0,1,0)));
-        else
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(1,0,0)));
-
-        glm::vec3 tangentB = glm::normalize(glm::cross(up, tangentA));
-
-        float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
-        glm::vec3 bottomSphereCenter = state.position - up * halfSegment;
-
-        const float groundCheckDistance = radius * 1.2f;  // INCREASED from 0.35f
-        const float sideOffset = radius * 0.8f;  // INCREASED from 0.6f
-
-        // NEW: More test points for better detection
-        glm::vec3 testPoints[] = {
-                bottomSphereCenter + down * groundCheckDistance,
-                bottomSphereCenter + down * groundCheckDistance + tangentA * sideOffset,
-                bottomSphereCenter + down * groundCheckDistance - tangentA * sideOffset,
-                bottomSphereCenter + down * groundCheckDistance + tangentB * sideOffset,
-                bottomSphereCenter + down * groundCheckDistance - tangentB * sideOffset,
-                // NEW: Diagonal points
-                bottomSphereCenter + down * groundCheckDistance + (tangentA + tangentB) * sideOffset * 0.7f,
-                bottomSphereCenter + down * groundCheckDistance + (tangentA - tangentB) * sideOffset * 0.7f,
-                bottomSphereCenter + down * groundCheckDistance + (-tangentA + tangentB) * sideOffset * 0.7f,
-                bottomSphereCenter + down * groundCheckDistance + (-tangentA - tangentB) * sideOffset * 0.7f
-        };
-
-        int groundHits = 0;
-        const int requiredHits = 3;  // INCREASED from 2
-
-        for (const glm::vec3& p : testPoints) {
-            float sdf = sampleDensityAtWorld(chunkManager, p);
-
-            if (sdf > -VOXEL_SIZE * 0.2f) {  // More tolerant
-                glm::vec3 normal = sampleNormalAtWorld(chunkManager, p);
-                if (glm::dot(normal, up) > 0.15f) {  // More tolerant
-                    ++groundHits;
-                    if (groundHits >= requiredHits) return true;
-                }
-            }
-        }
-
-        return false;
+        glm::vec3 point, normal;
+        float distance = 0.0f;
+        return voxelcollision::support(solidField(chunkManager), VOXEL_SIZE,
+                                       state.position - up * halfSegment, radius + 0.4f,
+                                       up, 0.35f, point, normal, distance);
     }
 
     glm::vec3 CharacterController::getCameraPosition() const {
@@ -419,19 +347,12 @@ namespace gl3 {
                 float approachSpeed = glm::max(0.0f, -glm::dot(state.velocity, normal));
                 state.lastApproachSpeed = glm::max(state.lastApproachSpeed, approachSpeed);
 
-                float pushAmount = penetration * settings.collisionSoftness;
-                pushAmount = glm::min(pushAmount, settings.collisionMaxPush);
-
-                // Only push if significantly penetrating
-                if (pushAmount > VOXEL_SIZE * 0.01f) {
-                    state.position += normal * pushAmount;
-                }
+                // Push out fully: a partial push left the capsule inside the surface
+                state.position += normal * penetration;
 
                 float velDotNormal = glm::dot(state.velocity, normal);
                 if (velDotNormal < 0) {
-                    // Only cancel a portion of the velocity into the surface
-                    float cancelAmount = glm::min(velDotNormal * 0.5f, -0.1f);
-                    state.velocity -= normal * cancelAmount;
+                    state.velocity -= normal * velDotNormal;
                 }
 
                 glm::vec3 capsuleSeg = topSphereCenter - bottomSphereCenter;
@@ -452,8 +373,8 @@ namespace gl3 {
 
                 state.currentContactPoint = contactPoint;
                 state.currentContactNormal = normal;
-                state.currentContactMaterial = Game::sampleMaterialAtWorld(chunkManager, contactPoint);
-                state.currentContactType = Game::sampleTypeAtWorld(chunkManager, contactPoint);
+                state.currentContactMaterial = Game::sampleMaterialAtWorld(chunkManager, contactPoint - normal * (0.5f * VOXEL_SIZE));
+                state.currentContactType = Game::sampleTypeAtWorld(chunkManager, contactPoint - normal * (0.5f * VOXEL_SIZE));
                 state.hasWorldContact = true;
 
                 if (shouldLandOnContact(normal, approachSpeed)) {
@@ -946,7 +867,7 @@ namespace gl3 {
         const auto &bodies = physicsManager->getBodies();
         for (const auto &upBody : bodies) {
             VoxelPhysicsBody *body = upBody.get();
-            if (!body || !body->active) continue;
+            if (!body || !body->active || body->isAnchor) continue;
 
             float sumR = capR + body->radius;
 
@@ -1030,58 +951,18 @@ namespace gl3 {
     bool CharacterController::findGroundContact(glm::vec3& outPoint, glm::vec3& outNormal, float& outDistance) const {
         if (!chunkManager) return false;
 
-        glm::vec3 up = getMovementUpDirection();
-        glm::vec3 down = -up;
+        const glm::vec3 up = getMovementUpDirection();
+        const float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
+        const float maxGap = glm::min(settings.adhesionSnapDistance * VOXEL_SIZE, 3.0f * VOXEL_SIZE);
 
-        float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
-        glm::vec3 bottomSphereCenter = state.position - up * halfSegment;
-
-        // NEW: Increased max distance and more steps
-        const float maxDist = settings.adhesionSnapDistance * VOXEL_SIZE;  // Double the range
-        const int steps = 32;  // More steps for better detection
-
-        float bestDist = std::numeric_limits<float>::infinity();
-        bool found = false;
-        glm::vec3 bestPoint, bestNormal;
-
-        // NEW: Also check sideways for curved surfaces
-        glm::vec3 tangentA;
-        if (std::abs(up.y) < 0.99f)
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(0,1,0)));
-        else
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(1,0,0)));
-        glm::vec3 tangentB = glm::normalize(glm::cross(up, tangentA));
-
-        // NEW: Check multiple radial directions at each depth
-        const int radialSteps = 8;
-
-        for (int i = 0; i <= steps; ++i) {
-            float t = (float)i / (float)steps;
-            float d = t * maxDist;
-
-            // Check center
-            glm::vec3 samplePos = bottomSphereCenter + down * d;
-            checkGroundSample(samplePos, d, up, bestDist, bestPoint, bestNormal, found);
-
-            // NEW: Check radial offsets for better curved surface detection
-            if (i % 4 == 0) {  // Check every 4th step to save performance
-                for (int r = 0; r < radialSteps; ++r) {
-                    float angle = (float)r / (float)radialSteps * 6.2831853f;
-                    float radiusOffset = radius * 0.5f;
-                    glm::vec3 offset = (tangentA * std::cos(angle) + tangentB * std::sin(angle)) * radiusOffset;
-                    glm::vec3 radialPos = bottomSphereCenter + down * d + offset;
-                    checkGroundSample(radialPos, d, up, bestDist, bestPoint, bestNormal, found);
-                }
-            }
+        float distance = 0.0f;
+        if (!voxelcollision::support(solidField(chunkManager), VOXEL_SIZE,
+                                     state.position - up * halfSegment, radius + maxGap,
+                                     up, settings.minGroundNormalDot, outPoint, outNormal, distance)) {
+            return false;
         }
-
-        if (found) {
-            outPoint = bestPoint;
-            outNormal = bestNormal;
-            outDistance = bestDist;
-        }
-
-        return found;
+        outDistance = glm::max(0.0f, distance - radius);   // gap under the feet
+        return true;
     }
 
     void CharacterController::checkGroundSample(const glm::vec3& samplePos, float depth,
@@ -1328,68 +1209,43 @@ namespace gl3 {
                                                    glm::vec3& outNormal, float& outPenetration) const {
         if (!chunkManager) return false;
 
-        if (isPointInFluid(chunkManager, cameraPos)) {
-            outNormal = glm::vec3(0.0f, 1.0f, 0.0f);
-            outPenetration = 0.0f;
+        const float clearance = glm::max(eyeRadius, 1.2f);   // keeps the near plane outside walls
+        glm::vec3 normal = getUpDirection();
+        float depth = 0.0f;
+        if (!voxelcollision::capsuleContact(solidField(chunkManager), VOXEL_SIZE, cameraPos, cameraPos,
+                                            clearance, getUpDirection(), normal, depth)) {
             return false;
         }
-
-        float sdf = sampleDensityAtWorld(chunkManager, cameraPos);
-        float pen = sdf - eyeRadius;
-        if (pen <= 0.0f) {
-            return false;
-        }
-
-        glm::vec3 normal = sampleNormalAtWorld(chunkManager, cameraPos);
-        float nLen = glm::length(normal);
-        if (nLen < 1e-6f) {
-            normal = getUpDirection();
-            nLen = 1.0f;
-        }
-        normal /= nLen;
-
         outNormal = normal;
-        outPenetration = pen;
+        outPenetration = depth;
         return true;
     }
 
     void CharacterController::resolveCameraCollision(glm::vec3& cameraPos, float eyeRadius) const {
         if (!chunkManager) return;
 
-        const int sweepSteps = 12;
-        const int resolveIterations = 6;
-        const float skinWidth = VOXEL_SIZE * 0.05f;
+        // Sweep from the body centre, which is always on the free side of a wall
+        const glm::vec3 start = state.position;
+        const glm::vec3 delta = cameraPos - start;
+        const int steps = glm::clamp(static_cast<int>(std::ceil(glm::length(delta) / 0.5f)), 1, 24);
+        const glm::vec3 increment = delta / static_cast<float>(steps);
 
-        glm::vec3 start = getCameraPosition();
-        glm::vec3 end = cameraPos;
-        glm::vec3 delta = end - start;
-
-        glm::vec3 cur = start;
-
-        for (int s = 1; s <= sweepSteps; ++s) {
-            float t = (float)s / (float)sweepSteps;
-            glm::vec3 target = start + delta * t;
-            glm::vec3 stepPos = target;
-
-            for (int i = 0; i < resolveIterations; ++i) {
+        glm::vec3 current = start;
+        for (int s = 0; s < steps; ++s) {
+            glm::vec3 next = current + increment;
+            for (int i = 0; i < 4; ++i) {
                 glm::vec3 normal;
-                float penetration;
-                if (!checkCameraCollision(stepPos, eyeRadius, normal, penetration)) {
-                    break;
-                }
-
-                if (penetration <= 0.0f) {
-                    break;
-                }
-
-                stepPos += normal * (penetration + skinWidth);
+                float depth = 0.0f;
+                if (!checkCameraCollision(next, eyeRadius, normal, depth)) break;
+                next += normal * (depth + 0.01f);
             }
-
-            cur = stepPos;
+            // never step through to the far side
+            if (voxelcollision::isInside(solidField(chunkManager), VOXEL_SIZE, next)) break;
+            current = next;
         }
-
-        cameraPos = cur;
+        cameraPos = current;
     }
+
     void CharacterController::enforceCameraClearanceAggressive() {
         glm::vec3 up = getUpDirection();
         float eyeOffset = getEyeHeight();
@@ -1455,49 +1311,12 @@ namespace gl3 {
 
     glm::vec3 CharacterController::sampleSmoothedSurfaceUp(const glm::vec3& worldPos) const
     {
-        const float r = VOXEL_SIZE * 0.75f;
-
-        glm::vec3 n0 = sampleNormalAtWorld(chunkManager,worldPos);
-        if (glm::length(n0) < 1e-6f) {
+        glm::vec3 normal;
+        if (!voxelcollision::averageNormal(solidField(chunkManager), VOXEL_SIZE, worldPos,
+                                           VOXEL_SIZE, normal)) {
             return glm::normalize(state.currentUp);
         }
-
-        glm::vec3 up = glm::normalize(n0);
-
-        glm::vec3 tangentA;
-        if (std::abs(up.y) < 0.99f)
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(0,1,0)));
-        else
-            tangentA = glm::normalize(glm::cross(up, glm::vec3(1,0,0)));
-
-        glm::vec3 tangentB = glm::normalize(glm::cross(up, tangentA));
-
-        glm::vec3 sum = n0 * 2.0f;
-
-        const glm::vec3 offsets[] = {
-                tangentA * r,
-                -tangentA * r,
-                tangentB * r,
-                -tangentB * r,
-                (tangentA + tangentB) * (0.7f * r),
-                (tangentA - tangentB) * (0.7f * r),
-                (-tangentA + tangentB) * (0.7f * r),
-                (-tangentA - tangentB) * (0.7f * r)
-        };
-
-        for (const auto& o : offsets) {
-            glm::vec3 nn = sampleNormalAtWorld(chunkManager,worldPos + o);
-            if (glm::length(nn) > 1e-6f) {
-                // keep same hemisphere
-                if (glm::dot(nn, up) < 0.0f) nn = -nn;
-                sum += nn;
-            }
-        }
-
-        float len = glm::length(sum);
-        if (len < 1e-6f) return up;
-
-        return glm::normalize(sum);
+        return normal;
     }
 
     void CharacterController::applyPullVelocity(const glm::vec3 &deltaVelocity) {

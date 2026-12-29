@@ -467,6 +467,12 @@ namespace gl3 {
                 continue;
             }
 
+            if (body->isAnchor) {   // never moves, never touches terrain
+                body->contactCooldown = glm::max(0.0f, body->contactCooldown - dt);
+                ++i;
+                continue;
+            }
+
             if (body->stuck) {
                 body->orbitActive = false;
                 body->velocity = glm::vec3(0.0f);
@@ -735,6 +741,51 @@ namespace gl3 {
             for (size_t b = a + 1; b < activeBodies.size(); ++b) {
                 VoxelPhysicsBody* bodyA = activeBodies[a];
                 VoxelPhysicsBody* bodyB = activeBodies[b];
+
+                if (bodyA->isAnchor || bodyB->isAnchor) {
+                    if (bodyA->isAnchor && bodyB->isAnchor) continue;
+                    VoxelPhysicsBody& anchor = bodyA->isAnchor ? *bodyA : *bodyB;
+                    VoxelPhysicsBody& shot = bodyA->isAnchor ? *bodyB : *bodyA;
+                    if (!shot.ownerSpell || shot.lastAnchorHit == anchor.id) continue;  // spells only
+
+                    // Test along this step's path. Spears are tested at the tip.
+                    const glm::vec3 tip = shot.useAxisProbes
+                                          ? shot.probeAxis * (shot.probeLength * 0.5f)
+                                          : glm::vec3(0.0f);
+                    const float reach = shot.useAxisProbes
+                                        ? 1.5f * VOXEL_SIZE
+                                        : glm::min(shot.radius, 4.0f * VOXEL_SIZE) + 0.5f * VOXEL_SIZE;
+                    const glm::vec3 from = shot.prevPosition + tip;
+                    const glm::vec3 path = shot.position - shot.prevPosition;
+                    const int samples = glm::clamp((int)std::ceil(glm::length(path) / VOXEL_SIZE), 1, 32);
+
+                    for (int k = 0; k <= samples; ++k) {
+                        const glm::vec3 p = from + path * (float(k) / float(samples));
+                        const glm::vec3 offset = p - anchor.position;
+                        const float distance = glm::length(offset);
+                        const bool core = distance < anchor.radius + reach;
+                        if (!core && !(anchor.anchorHitTest && anchor.anchorHitTest(p, reach))) continue;
+
+                        const glm::vec3 normal = distance > 1e-4f ? offset / distance : glm::vec3(0, 1, 0);
+                        const glm::vec3 incoming = glm::length(shot.velocity) > 0.5f
+                                                   ? shot.velocity : shot.contactVelocity;
+                        shot.lastAnchorHit = anchor.id;
+                        if (anchor.payload && anchor.contactCooldown <= 0.0f) {
+                            anchor.contactCooldown = 0.15f;
+                            anchor.contactPending = true;
+                            ++anchor.contactCount;
+                            anchor.contactPoint = p;
+                            anchor.contactNormal = normal;
+                            anchor.contactVelocity = incoming;
+                            anchor.contactMaterial = static_cast<uint32_t>(shot.material);
+                        }
+                        // With the construct gone, the bare core still deflects shots
+                        const float into = glm::dot(shot.velocity, normal);
+                        if (core && !shot.stuck && into < 0.0f) shot.velocity -= normal * (1.6f * into);
+                        break;
+                    }
+                    continue;
+                }
 
                 if (bodyA->multicastGroup != 0 &&
                     bodyA->multicastGroup == bodyB->multicastGroup &&

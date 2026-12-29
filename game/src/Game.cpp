@@ -20,12 +20,26 @@
 #include "Entities/LocalMarchingCubes.h"
 #include "physics/MaterialCollisionPolicy.h"
 #include "physics/Penetration.h"
+#include "rendering/SpellVfx.h"
 
 #ifndef TRACY_GPU_ENABLED
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
 #define TRACY_GPU_ZONE(nameStr) TracyGpuZone(nameStr)
 #endif
 namespace gl3 {
+
+    static SpellVfx spellVfx;
+
+    static glm::vec3 spellEffectColor(SpellReaction reaction) {
+        switch (reaction) {
+            case SpellReaction::DamageBurst: return {1.0f, 0.15f, 0.35f};   // red
+            case SpellReaction::Explosion:   return {1.0f, 0.5f, 0.08f};    // orange
+            case SpellReaction::Convert:     return {0.15f, 0.8f, 1.0f};    // cyan
+            case SpellReaction::Expand:      return {0.25f, 1.0f, 0.35f};   // green
+            case SpellReaction::Cast:        return {0.7f, 0.35f, 1.0f};    // violet
+            default:                         return {0.9f, 0.9f, 0.9f};
+        }
+    }
 
 ////-----Basics---------------------------------------------------------------------------------------------------------------------------------
 
@@ -968,6 +982,28 @@ namespace gl3 {
         renderEnemies();
         renderSpellPreview();
         renderSpellHeatTrails();
+
+        // Trigger blasts and spell anchors
+        {
+            const float aspect = windowHeight == 0 ? (float)windowWidth
+                                                   : (float)windowWidth / (float)windowHeight;
+            const float fov = 45.0f * (1.0f + smoothedFovSpeed /
+                              (characterController->settings.terminalVelocity / 4.0f)) * settings.fov;
+            const glm::mat4 viewProj =
+                    glm::perspective(glm::radians(fov), aspect, nearPlane, farPlane) *
+                    glm::lookAt(cameraPos, cameraPos + getCameraFront(), getCameraUp());
+
+            std::vector<SpellVfx::Anchor> anchors;
+            if (voxelPhysics) {
+                for (const auto& body : voxelPhysics->getBodies()) {
+                    if (body && body->isAnchor && body->payload) {
+                        anchors.push_back({body->position, spellEffectColor(body->payload->reaction),
+                                           body->radius});
+                    }
+                }
+            }
+            spellVfx.render(viewProj, cameraPos, (float)glfwGetTime(), anchors);
+        }
 
             // 2) fluid pass - render to fluidFBO
             glBindFramebuffer(GL_FRAMEBUFFER, fluidFBO);
@@ -3683,6 +3719,7 @@ namespace gl3 {
                     glm::vec3 point, normal, velocity;
                     uint32_t material;
                     glm::vec3 tint;
+                    float anchorExtent = 0.0f;
                 };
                 std::vector<Fired> fired;
                 std::vector<uint64_t> consumed;
@@ -3701,7 +3738,7 @@ namespace gl3 {
                     const SpellPayload& payload = *body->payload;
                     body->triggerAge += localDt;
                     const bool stopped = body->stuck || body->shattered ||
-                                         (!body->orbitActive && body->triggerAge > 0.2f &&
+                                         (!body->isAnchor && !body->orbitActive && body->triggerAge > 0.2f &&
                                           glm::length(body->velocity) < 0.5f);
 
                     bool fire = false;
@@ -3734,6 +3771,11 @@ namespace gl3 {
                         event.velocity = body->contactVelocity;
                         if (body->contactMaterial != 0xFFFFFFFFu) event.material = body->contactMaterial;
                     }
+                    if (body->isAnchor) {   // the effect is centred on the anchor
+                        event.point = body->position;
+                        if (!contact) event.normal = characterController->getUpDirection();
+                        event.anchorExtent = body->anchorExtent;
+                    }
                     fired.push_back(event);
                     consumed.push_back(body->id);
                 }
@@ -3753,6 +3795,8 @@ namespace gl3 {
                     const glm::vec3 normal = glm::length(e.normal) > 0.5f ? glm::normalize(e.normal) : up;
 
                     spawnImpactEffect(e.point, normal, 2.0f, 200.0f, e.tint);
+                    spellVfx.spawn(e.point, radius, spellEffectColor(payload.reaction),
+                                   (float)glfwGetTime());
 
                     const auto blast = [&](float carveStrength) {
                         const float power = radius / (4.0f * VOXEL_SIZE);   // tuning values
@@ -3814,7 +3858,8 @@ namespace gl3 {
                             if (child.motion != SpellMotion::Orbit && glm::length(e.normal) > 0.5f) {
                                 resolved.formation.center +=
                                         normal * (resolved.formation.getBoundingRadius() *
-                                                  (child.motion == SpellMotion::Static ? 0.5f : 1.0f) + VOXEL_SIZE);
+                                                  (child.motion == SpellMotion::Static ? 0.5f : 1.0f) +
+                                                  e.anchorExtent + VOXEL_SIZE);
                             }
                             resolved.formation.childCast = true;
                             positionOrbitFormation(resolved, direction, up);   // orbits the trigger point
@@ -3965,12 +4010,14 @@ namespace gl3 {
 
         if(bodyA->material==9&&bodyB->material!=9)
         {
-            voxelPhysics->removeBody(bodyB->id);
+            bodyB->payload.reset();
+            bodyB->shattered = true;   // removed after the physics step
             return;
         }
         if(bodyB->material==9&&bodyA->material!=9)
         {
-            voxelPhysics->removeBody(bodyA->id);
+            bodyA->payload.reset();
+            bodyA->shattered = true;   // removed after the physics step
             return;
         }
 
@@ -4612,7 +4659,7 @@ void Game::update() {
 
         for (const auto& candidate : voxelPhysics->getBodies()) {
             VoxelPhysicsBody* body = candidate.get();
-            if (!body || !body->active || body->radius <= 0.0f) continue;
+            if (!body || !body->active || body->isAnchor || body->radius <= 0.0f) continue;
 
             const glm::vec3 offset = origin - body->position;
             const float b = glm::dot(offset, direction);
@@ -6424,7 +6471,7 @@ bool Game::shouldKeepChunkResident(
         ChunkCoord coord{cx, cy, cz};
         Chunk* chunk = chunkManager->getChunk(coord);
          if (!chunk || chunk->isCleared || !chunk->voxelData) {
-             return -1000.0f;
+             return 0;
          }
 
         glm::vec3 chunkMin = glm::vec3(coord.x * chunkWorldSize,
@@ -6556,14 +6603,23 @@ bool Game::shouldKeepChunkResident(
         }
 
         updatePlayerAudio();
-        if(skillTree.GetPage(3).skills[7].level>0&&characterController->getState().isInFluid&&
-                                                   sampleMaterialAtWorld(chunkManager.get(),characterController->getPosition())==6u)
-        {
-            voxelShader = std::make_unique<Shader>("shaders/voxel.vert", "shaders/crystal.frag");
-            fluidShader = std::make_unique<Shader>("shaders/fluid_voxel.vert", "shaders/crystal.frag");
-        } else{
-            voxelShader = std::make_unique<Shader>("shaders/voxel.vert", "shaders/voxel.frag");
-            fluidShader = std::make_unique<Shader>("shaders/fluid_voxel.vert", "shaders/fluid_voxel.frag");
+        const bool crystalView =
+                skillTree.GetPage(3).skills[7].level > 0 &&
+                characterController->getState().isInFluid &&
+                sampleMaterialAtWorld(chunkManager.get(), characterController->getPosition()) == 6u;
+
+        // Compiling shaders is slow: only swap when the view changes
+        static bool crystalActive = false;
+        static const Shader* crystalShader = nullptr;   // detects a replacement elsewhere
+        if (crystalActive && voxelShader.get() != crystalShader) crystalActive = false;
+
+        if (crystalView != crystalActive) {
+            voxelShader = std::make_unique<Shader>("shaders/voxel.vert",
+                    crystalView ? "shaders/crystal.frag" : "shaders/voxel.frag");
+            fluidShader = std::make_unique<Shader>("shaders/fluid_voxel.vert",
+                    crystalView ? "shaders/crystal.frag" : "shaders/fluid_voxel.frag");
+            crystalActive = crystalView;
+            crystalShader = voxelShader.get();
         }
     }
 

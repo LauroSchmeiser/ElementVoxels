@@ -412,6 +412,47 @@ namespace gl3 {
         return nullptr;
     }
 
+    // Spells are processed in parallel, so anchors are only queued there and built afterwards
+    struct PendingAnchor { FormationParams shape; uint32_t material; };
+    static std::vector<PendingAnchor> pendingAnchors;
+
+    static void queueSpellAnchor(const SpellEffect& s) {
+        if (!s.formationParams.payload) return;
+        PendingAnchor pending{s.formationParams, static_cast<uint32_t>(s.targetMaterial)};
+        pending.shape.center = s.center;
+#pragma omp critical(spellAnchor)
+        pendingAnchors.push_back(pending);
+    }
+
+    static void spawnSpellAnchors(VoxelPhysicsManager* physics) {
+        for (const PendingAnchor& pending : pendingAnchors) {
+            if (!physics) break;
+            // Oldest anchors make room, so they cannot pile up forever
+            constexpr int kMaxAnchors = 24;
+            int count = 0;
+            uint64_t oldest = UINT64_MAX;
+            for (const auto& body : physics->getBodies()) {
+                if (!body || !body->isAnchor) continue;
+                ++count;
+                oldest = std::min<uint64_t>(oldest, body->id);
+            }
+            if (count >= kMaxAnchors) physics->removeBody(oldest);
+
+            const FormationParams shape = pending.shape;
+            VoxelPhysicsBody* anchor = physics->createBody(
+                    shape.center, 1.0f, VoxelPhysicsBody::ShapeType::SPHERE, glm::vec3(VOXEL_SIZE));
+            if (!anchor) continue;
+            anchor->isAnchor = true;
+            anchor->payload = shape.payload;
+            anchor->material = pending.material;
+            anchor->anchorExtent = shape.getBoundingRadius();
+            anchor->anchorHitTest = [shape](const glm::vec3& p, float reach) {
+                return shape.evaluate(p) >= -reach;   // positive inside
+            };
+        }
+        pendingAnchors.clear();
+    }
+
     void SpellSystem::updateSpells(float dt) {
         TRACY_CPU_ZONE("SpellSystem:LoopUpdate()");
 
@@ -424,10 +465,12 @@ namespace gl3 {
         const float kBurnDuration = 3.0f;
 
         // First pass: update all spells in parallel
-#pragma omp parallel for schedule(static) if(activeSpells.size() > 50)
+        // Serial on purpose: this creates GL buffers and physics bodies
         for (int i = 0; i < (int) activeSpells.size(); ++i) {
             processSingleSpell(activeSpells[i], dt, kSlowSpeedThreshold, kSlowTimeToBurn, kBurnDuration);
         }
+
+        spawnSpellAnchors(ctx.physics);
 
         bool removedSpell = false;
 
@@ -631,6 +674,7 @@ namespace gl3 {
             if (arrivalRatio >= 0.8f) {
                 if (!s.isPhysicsEnabled) {
                     queueAsyncFormationCreation(s, 1.0f);
+                    queueSpellAnchor(s);
                 }
                 s.geometryCreated = true;
             } else if (arrivalRatio > 0.0005f) {
