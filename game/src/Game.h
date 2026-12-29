@@ -642,6 +642,7 @@ namespace gl3 {
         float maxDamagePerTimeframe = 20.0f;
         float damageTimeframe = 0.0125f;
         float damageTimer = 0;
+        bool playerSharpContactActive = false;
 
         void registerPlayerDamage(const DamageInstance &d) {
             playerDamageInstances.push_back(d);
@@ -878,8 +879,8 @@ namespace gl3 {
 
         SpellcraftLoadout spellcraftLoadout = [] {
             SpellcraftLoadout loadout{};
-            loadout[1].shape = SpellShape::Wall;
-            loadout[1].motion = SpellMotion::Static;
+            loadout[1].shape = SpellShape::Spear;
+            loadout[1].motion = SpellMotion::Projectile;
             return loadout;
         }();
 

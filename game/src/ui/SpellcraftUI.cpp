@@ -113,7 +113,7 @@ namespace gl3 {
                     true
             );
 
-            const float maxRadius = 50.0f * VOXEL_SIZE;
+            const float maxRadius = 10.0f * VOXEL_SIZE; // zooms out only beyond this
                 float displayRadius = maxRadius;
 
             for (const auto& form : forms) {
@@ -270,6 +270,22 @@ namespace gl3 {
                     }
                     break;
                 }
+                case FormationType::SPEAR: {
+                    glm::vec3 u, v;
+                    const glm::vec3 axis = glm::normalize(form.normal);
+                    SpearGeometry::basis(axis, u, v);
+                    const auto mesh = SpearGeometry::previewTriangles(); // position, normal
+                    const auto place = [&](const glm::vec3& p) {
+                        return (u * p.x + v * p.y) * (form.sizeX * 0.5f) + axis * (p.z * form.sizeZ);
+                    };
+                    for (std::size_t i = 0; i + 5 < mesh.size(); i += 6) {
+                        const glm::vec3 a = place(mesh[i]), b = place(mesh[i + 2]), c = place(mesh[i + 4]);
+                        line(a, b, shape, 1.0f);
+                        line(b, c, shape, 1.0f);
+                        line(c, a, shape, 1.0f);
+                    }
+                    break;
+                }
 
                 default:
                     break;
@@ -345,13 +361,24 @@ namespace gl3 {
             }
         }
 
+        void drawSpearHint(const SpellDefinition& p) {
+            if (p.shape != SpellShape::Spear) return;
+            ImGui::TextWrapped("Spear: size stops growing at scale %.1f. Extra scale makes it "
+                               "harder and pierce deeper.", kSpearMaxScale);
+            const float overflow = spearOverflow(p.scale);
+            if (overflow > 1.0f) {
+                ImGui::TextWrapped("Current bonus: +%.1f hardness, %.1fx pierce depth.",
+                                   spearHardnessBonus(overflow), overflow);
+            }
+        }
+
         void drawEditor(SpellDefinition& p, int category) {
             static const char* castModes[] = {
                     "Standard", "Continuous", "Focused"
             };
 
             static const char* shapes[] = {
-                    "Sphere", "Wall", "Platform", "Cube", "Cylinder", "Hollow Sphere"
+                    "Sphere", "Wall", "Platform", "Cube", "Cylinder", "Hollow Sphere", "Spear"
             };
 
             static const char* motions[] = {
@@ -367,11 +394,11 @@ namespace gl3 {
             };
 
             static const char* triggers[] = {
-                    "None", "Timer", "Bounces", "Destruct"
+                    "None", "Timer", "Collisions", "Material"
             };
 
             static const char* reactions[] = {
-                    "None", "Explosion", "Cast", "Convert"
+                    "None", "Damage burst", "Explosion", "Convert", "Expand", "Cast"
             };
 
             static const char* materials[] = {
@@ -406,13 +433,14 @@ namespace gl3 {
                     ImGui::SliderFloat(
                             "##scale",
                             &p.scale,
-                            0.01f,
+                            0.75f,
                             30.0f,
                             "%.2f"
                     );
                     ImGui::TextDisabled(
                             "Be aware that large scale also increases cost of this spell."
                     );
+                    drawSpearHint(p);
 
                     ImGui::Spacing();
                     ImGui::TextUnformatted("SOURCE MATERIALS");
@@ -433,6 +461,7 @@ namespace gl3 {
                 case 1:
                     ImGui::TextUnformatted("FORM");
                     choices("##shape", p.shape, shapes);
+                    drawSpearHint(p);
                     if (p.shape == SpellShape::HollowSphere) {
                         ImGui::TextUnformatted("WALL THICKNESS");
                         ImGui::SliderFloat("##hollowThickness", &p.hollowThickness, 0.1f, 0.9f, "%.2f");
@@ -513,6 +542,14 @@ namespace gl3 {
                         ImGui::TextUnformatted("DIRECTION");
                         choices("##radialDirection", p.radialDirection, radialDirections);
                     }
+                    ImGui::Checkbox("Mirror (second copy behind you)", &p.mirror);
+                    ImGui::Checkbox("Sequence", &p.sequence);
+                    if (p.sequence) {
+                        ImGui::TextUnformatted("SHOTS");
+                        ImGui::SliderInt("##sequenceSteps", &p.sequenceSteps, 2, 10);
+                        ImGui::TextUnformatted("TIME BETWEEN SHOTS");
+                        ImGui::SliderFloat("##sequenceInterval", &p.sequenceInterval, 0.05f, 1.0f, "%.2f s");
+                    }
                     break;
                 case 4:
                     ImGui::BeginDisabled();
@@ -522,33 +559,63 @@ namespace gl3 {
                     ImGui::TextDisabled("States are not implemented yet.");
                     break;
 
-                case 5:
-                    ImGui::BeginDisabled();
+                case 5: {
                     ImGui::TextUnformatted("TRIGGER");
                     choices("##trigger", p.trigger, triggers);
 
                     if (p.trigger == SpellTrigger::Timer) {
                         ImGui::TextUnformatted("DELAY");
-                        ImGui::SliderFloat(
-                                "##delay",
-                                &p.delay,
-                                0.1f,
-                                10.0f,
-                                "%.1f s"
-                        );
-                    } else if (p.trigger == SpellTrigger::Bounces) {
-                        ImGui::TextUnformatted("BOUNCES");
+                        ImGui::SliderFloat("##delay", &p.delay, 0.1f, 10.0f, "%.1f s");
+                    } else if (p.trigger == SpellTrigger::Collisions) {
+                        ImGui::TextUnformatted("COLLISIONS");
                         ImGui::SliderInt("##bounces", &p.bounces, 1, 10);
+                        ImGui::TextWrapped("Fires early if the spell sticks or comes to rest.");
+                    } else if (p.trigger == SpellTrigger::Material) {
+                        ImGui::TextUnformatted("MATERIAL TO HIT");
+                        ImGui::Combo("##triggerMaterial", &p.triggerMaterial, materials, IM_ARRAYSIZE(materials));
                     }
 
+                    ImGui::Spacing();
                     ImGui::TextUnformatted("EFFECT");
                     choices("##reaction", p.reaction, reactions);
-                    ImGui::EndDisabled();
 
-                    ImGui::TextDisabled(
-                            "Triggers and reactions are not implemented yet."
-                    );
+                    switch (p.reaction) {
+                        case SpellReaction::DamageBurst:
+                            ImGui::TextWrapped("Damages enemies and you. Terrain stays intact.");
+                            break;
+                        case SpellReaction::Explosion:
+                            ImGui::TextWrapped("Destroys terrain and damages enemies and you.");
+                            break;
+                        case SpellReaction::Convert:
+                            ImGui::TextWrapped("Turns nearby solid terrain into fluid.");
+                            break;
+                        case SpellReaction::Expand:
+                            ImGui::TextWrapped("Fills nearby empty space with fluid.");
+                            break;
+                        case SpellReaction::Cast:
+                            ImGui::PushID("cast");
+                            ImGui::TextUnformatted("CAST FORM");
+                            choices("##castShape", p.castShape, shapes);
+                            ImGui::TextUnformatted("CAST SCALE");
+                            ImGui::SliderFloat("##castScale", &p.castScale, 0.1f, 5.0f, "%.2f");
+                            ImGui::TextUnformatted("CAST MOVEMENT");
+                            choices("##castMotion", p.castMotion, motions);
+                            ImGui::PopID();
+                            break;
+                        default:
+                            break;
+                    }
+
+                    if (p.reaction != SpellReaction::None && p.reaction != SpellReaction::Cast) {
+                        ImGui::TextDisabled("Effect radius: %.0f", spellEffectRadius(
+                                p, p.pattern == SpellPattern::Radial ? p.radialCopies :
+                                   p.pattern == SpellPattern::Multicast ? p.copies : 1));
+                    }
+                    if (p.motion == SpellMotion::Static) {
+                        ImGui::TextWrapped("Triggers need Projectile or Orbit movement.");
+                    }
                     break;
+                }
             }
 
             ImGui::PopItemWidth();

@@ -416,10 +416,9 @@ namespace gl3 {
                 glm::vec3 bottomSphereCenter = state.position - up * halfSegment;
                 glm::vec3 topSphereCenter = state.position + up * halfSegment;
 
-                // Measure approach speed BEFORE removing velocity into the surface.
                 float approachSpeed = glm::max(0.0f, -glm::dot(state.velocity, normal));
+                state.lastApproachSpeed = glm::max(state.lastApproachSpeed, approachSpeed);
 
-                // NEW: Soften the push - only push enough to avoid deep penetration
                 float pushAmount = penetration * settings.collisionSoftness;
                 pushAmount = glm::min(pushAmount, settings.collisionMaxPush);
 
@@ -428,7 +427,6 @@ namespace gl3 {
                     state.position += normal * pushAmount;
                 }
 
-                // NEW: Don't fully cancel velocity - let friction handle it
                 float velDotNormal = glm::dot(state.velocity, normal);
                 if (velDotNormal < 0) {
                     // Only cancel a portion of the velocity into the surface
@@ -776,6 +774,7 @@ namespace gl3 {
                                      bool crouchInput, const glm::vec2 &mouseDelta,
                                      const glm::vec3 &cameraForward, const glm::vec3 &cameraRight,
                                      bool airResetInput) {
+        state.lastApproachSpeed = 0.0f;
         if (state.isGrounded && !state.isInFluid) {
             state.coyoteTime = settings.coyoteTimeDuration;
         } else {
@@ -949,13 +948,20 @@ namespace gl3 {
             VoxelPhysicsBody *body = upBody.get();
             if (!body || !body->active) continue;
 
-            const float sumR = capR + body->radius;
+            float sumR = capR + body->radius;
 
             glm::vec3 b0 = body->prevPosition;
             glm::vec3 b1 = body->position;
 
             if (!std::isfinite(b0.x) || !std::isfinite(b0.y) || !std::isfinite(b0.z)) {
                 b0 = body->position;
+            }
+
+            if (body->useAxisProbes) {   // spear: thin capsule along the shaft
+                const glm::vec3 half = body->probeAxis * (body->probeLength * 0.5f);
+                b0 = body->position - half;
+                b1 = body->position + half;
+                sumR = capR + body->probeRadius * 0.5f;
             }
 
             glm::vec3 cpPlayer, cpBody;

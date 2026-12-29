@@ -12,8 +12,6 @@
 
 namespace gl3 {
     enum class SpellCastMode { Standard, Continuous, Focused };
-    enum class SpellShape { Sphere, Wall, Platform, Cube, Cylinder, HollowSphere};
-    enum class SpellMotion { Static, Projectile, Orbit };
     enum class TargetingType {
         PlayerPosition,
         FreeTargeting,
@@ -25,8 +23,6 @@ namespace gl3 {
     enum class RadialDirection { Outward, Inward };
     enum class SpellAlignment { Horizontal, Vertical };
     enum class SpellState { Adaptive, Solid, Fluid, Dense, Viscous };
-    enum class SpellTrigger { None, Timer, Bounces, Destruct };
-    enum class SpellReaction { None, Explosion, Cast, Convert };
 
     struct SpellDefinition {
         SpellCastMode castMode = SpellCastMode::Standard;
@@ -48,12 +44,20 @@ namespace gl3 {
                                        }};
 
         float massBias = 0.0f;
-        float scale = 0.5f;
+        float scale = 1.0f;
         int copies = 3;
         int radialCopies = 10;
         RadialDirection radialDirection = RadialDirection::Outward;
+        bool mirror = false;
+        bool sequence = false;
+        int sequenceSteps = 3;
+        float sequenceInterval = 0.25f;
         float delay = 1.0f;
-        int bounces = 2;
+        int bounces = 2;                  // collisions needed for SpellTrigger::Collisions
+        int triggerMaterial = 0;
+        SpellShape castShape = SpellShape::Sphere;
+        SpellMotion castMotion = SpellMotion::Projectile;
+        float castScale = 0.5f;
     };
 
     using SpellcraftLoadout = std::array<SpellDefinition, 3>;
@@ -63,6 +67,11 @@ namespace gl3 {
         int copies = 1;
         bool radial = false;
         bool radialInward = false;
+        bool mirror = false;
+        bool sequence = false;
+        int sequenceSteps = 1;
+        float sequenceInterval = 0.0f;
+        glm::vec3 patternOrigin = glm::vec3(0.0f);
         glm::vec3 patternAxis = glm::vec3(1, 0, 0);
         std::vector<uint64_t> excludedMaterials;
         float searchRadius = VOXEL_SIZE * CHUNK_SIZE * 3.0f;
@@ -79,6 +88,28 @@ namespace gl3 {
         glm::vec3 orbitAnchor = glm::vec3(0.0f);
         glm::vec3 orbitUp = glm::vec3(0, 1, 0);
     };
+
+    // Spears stop growing at this scale. Anything above it becomes hardness and pierce depth.
+    constexpr float kSpearMaxScale = 2.5f;
+
+    inline float spearOverflow(float scale, float sizeMultiplier = 1.0f) {
+        const float wanted = (1.0f + 2.0f * std::clamp(scale, 0.1f, 30.0f)) * sizeMultiplier;
+        return std::max(1.0f, wanted / (1.0f + 2.0f * kSpearMaxScale));
+    }
+
+    // +2 hardness for every doubling of the excess
+    inline float spearHardnessBonus(float overflow) {
+        return 2.0f * std::log2(overflow);
+    }
+
+    // More copies means a smaller effect per copy
+    inline float spellEffectRadius(const SpellDefinition& d, int copies) {
+        float scale = std::clamp(d.scale, 0.1f, 30.0f);
+        if (d.shape == SpellShape::Spear) scale = std::min(scale, kSpearMaxScale);
+        const float radius = VOXEL_SIZE * (2.0f + 4.0f * scale) /
+                             std::sqrt(static_cast<float>(std::max(1, copies)));
+        return std::clamp(radius, 3.0f * VOXEL_SIZE, 20.0f * VOXEL_SIZE);
+    }
 
     inline int spellVoxelLimit(float boundingRadius, float costScale) {
         const float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
@@ -124,6 +155,18 @@ namespace gl3 {
                 form.sizeY = std::max(form.sizeY, 3.0f * VOXEL_SIZE);
                 break;
 
+            case FormationType::SPEAR: {
+                // Thinner than this does not survive the voxel grid as a construct
+                const float minimumWidth = 2.5f * VOXEL_SIZE;
+                if (form.sizeX < minimumWidth) {
+                    const float factor = minimumWidth / form.sizeX;
+                    form.sizeX *= factor;
+                    form.sizeY *= factor;
+                    form.sizeZ *= factor;
+                }
+                break;
+            }
+
             default:
                 break;
         }
@@ -158,6 +201,8 @@ namespace gl3 {
             for (const glm::vec3& dir : spellRadialDirections(count)) {
                 FormationParams form = copy;
                 form.center = spell.formation.center + dir * shellRadius;
+                if (form.type == FormationType::SPEAR)
+                    form.normal = spell.radialInward ? -dir : dir;
                 forms.push_back(form);
             }
             return forms;
@@ -177,7 +222,11 @@ namespace gl3 {
         std::vector<FormationParams> forms;
         forms.reserve(static_cast<std::size_t>(count));
 
-        const float spacing = form.getBoundingRadius() * 2.0f;
+        // Spears lie side by side, so their width sets the gap. Using the length
+        // pushed the outer copies off screen.
+        const float spacing = form.type == FormationType::SPEAR
+                              ? form.sizeX * 1.5f
+                              : form.getBoundingRadius() * 2.0f;
 
         for (int i = 0; i < count; ++i) {
             form.center = spell.formation.center + spell.patternAxis *
@@ -221,16 +270,70 @@ namespace gl3 {
                 radial * radius * (spell.orbitRange + 1.0f);
     }
 
+    struct SpellShot {
+        FormationParams formation;
+        glm::vec3 direction = glm::vec3(0, 0, -1);
+        float delay = 0.0f;
+    };
+
+    inline std::vector<SpellShot> spellShots(const ResolvedSpellDefinition& spell, const glm::vec3& launchDir) {
+        const auto forms = spellFormations(spell);
+        const glm::vec3 forward = glm::dot(launchDir, launchDir) > 1e-6f
+                                  ? glm::normalize(launchDir) : glm::vec3(0, 0, -1);
+
+        std::vector<glm::vec3> dirs;
+        if (spell.radial) {
+            dirs = spellRadialDirections(static_cast<int>(forms.size()));
+            for (glm::vec3& dir : dirs) {
+                if (spell.radialInward) dir = -dir;
+            }
+        } else {
+            dirs.assign(forms.size(), forward);
+        }
+
+        std::vector<SpellShot> shots;
+        shots.reserve(forms.size() * 2);
+        for (std::size_t i = 0; i < forms.size(); ++i) {
+            shots.push_back({forms[i], dirs[i], 0.0f});
+        }
+
+        if (spell.mirror) {
+            const std::size_t baseCount = shots.size();
+            for (std::size_t i = 0; i < baseCount; ++i) {
+                SpellShot mirrored = shots[i];
+                mirrored.formation.center = 2.0f * spell.patternOrigin - mirrored.formation.center;
+                mirrored.direction = -mirrored.direction;
+                shots.push_back(mirrored);
+            }
+        }
+
+        if (!spell.sequence) return shots;
+
+        const int maxSteps = std::max(1, 60 / static_cast<int>(shots.size()));
+        const int steps = std::clamp(spell.sequenceSteps, 2, std::max(2, maxSteps));
+        const std::vector<SpellShot> layout = shots;
+        shots.clear();
+        shots.reserve(layout.size() * static_cast<std::size_t>(steps));
+        for (int step = 0; step < steps; ++step) {
+            for (SpellShot shot : layout) {
+                shot.delay = static_cast<float>(step) * spell.sequenceInterval;
+                shots.push_back(shot);
+            }
+        }
+        return shots;
+    }
+
     inline ResolvedSpellDefinition resolveSpellDefinition(
             const SpellDefinition& definition,
             const glm::vec3& center,
             const glm::vec3& direction,
-            const glm::vec3& referenceUp = glm::vec3(0, 1, 0))
+            const glm::vec3& referenceUp = glm::vec3(0, 1, 0),
+            float sizeMultiplier = 1.0f)   // environment bonus, used by the spear
     {
         ResolvedSpellDefinition result;
 
         const float radius = VOXEL_SIZE *
-                             (1.0f + 2.0f * std::clamp(definition.scale, 0.1f, 30.0f));
+                             (1.0f + 2.0f * std::clamp(definition.scale, 0.75f, 30.0f));
 
         const glm::vec3 forward =
                 glm::dot(direction, direction) > 0.000001f
@@ -277,6 +380,17 @@ namespace gl3 {
                 );
                 break;
 
+            case SpellShape::Spear: {
+                const float spearRadius = std::min(radius * sizeMultiplier,
+                                                   VOXEL_SIZE * (1.0f + 2.0f * kSpearMaxScale));
+                const float overflow = spearOverflow(definition.scale, sizeMultiplier);
+                result.formation = FormationParams::Spear(
+                        center, forward, spearRadius * 6.0f, spearRadius * 0.75f);
+                result.formation.hardnessBonus = spearHardnessBonus(overflow);
+                result.formation.pierceMultiplier = overflow;
+                break;
+            }
+
             case SpellShape::HollowSphere:
                 result.formation = FormationParams::HollowSphere(
                         center, radius, 1.0f - std::clamp(definition.hollowThickness, 0.1f, 0.9f));
@@ -287,6 +401,10 @@ namespace gl3 {
 
         result.copies = definition.pattern == SpellPattern::Multicast
                         ? std::clamp(definition.copies, 2, 5) : 1;
+        result.mirror = definition.mirror;
+        result.sequence = definition.sequence;
+        result.sequenceSteps = definition.sequenceSteps;
+        result.sequenceInterval = definition.sequenceInterval;
         result.radial = definition.pattern == SpellPattern::Radial;
         result.radialInward = definition.radialDirection == RadialDirection::Inward;
         if (result.radial) result.copies = std::clamp(definition.radialCopies, 5, 25);
@@ -317,6 +435,24 @@ namespace gl3 {
         const bool launches = definition.motion == SpellMotion::Projectile ||
                               (result.radial && definition.motion == SpellMotion::Orbit);
         result.launchSpeed = launches ? result.strength * 120.0f * VOXEL_SIZE : 0.0f;
+
+        // Triggers need a physics body, so static constructs carry none
+        if (definition.motion != SpellMotion::Static &&
+            definition.trigger != SpellTrigger::None &&
+            definition.reaction != SpellReaction::None) {
+            auto payload = std::make_shared<SpellPayload>();
+            payload->trigger = definition.trigger;
+            payload->reaction = definition.reaction;
+            payload->delay = definition.delay;
+            payload->collisions = std::max(1, definition.bounces);
+            payload->material = static_cast<std::uint32_t>(definition.triggerMaterial);
+            payload->radius = spellEffectRadius(definition, result.copies);
+            payload->castShape = definition.castShape;
+            payload->castMotion = definition.castMotion;
+            payload->castScale = definition.castScale;
+            payload->materials = definition.materials;
+            result.formation.payload = payload;
+        }
 
         for (std::size_t i = 0; i < definition.materials.size(); ++i) {
             if (definition.materials[i]) {

@@ -2,6 +2,7 @@
 #include "soloud.h"
 #include "../Sounds/SoundManager.h"
 #include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -9,6 +10,42 @@
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
 
 namespace gl3 {
+
+    // Records a hit for the trigger system. Called before the bounce changes the velocity.
+    template <typename ChunkManager>
+    static void registerContact(ChunkManager* chunks, VoxelPhysicsBody& body,
+                                const glm::vec3& point, const glm::vec3& normal, bool world) {
+        if (!body.payload || body.contactCooldown > 0.0f) return;
+        if (world && -glm::dot(body.velocity, normal) < VOXEL_SIZE) return;   // rolling, not hitting
+
+        body.contactCooldown = 0.15f;
+        body.contactPending = true;
+        ++body.contactCount;
+        body.contactPoint = point;
+        body.contactNormal = normal;
+        body.contactVelocity = body.velocity;
+        body.contactMaterial = 0xFFFFFFFFu;
+        if (!world || !chunks) return;
+
+        // Material of the densest solid voxel corner just inside the surface
+        const glm::vec3 inside = point - normal * (0.5f * VOXEL_SIZE);
+        const float chunkSize = CHUNK_SIZE * VOXEL_SIZE;
+        const glm::vec3 base = glm::floor(inside / VOXEL_SIZE) * VOXEL_SIZE;
+        float best = 0.0f;
+        for (int i = 0; i < 8; ++i) {
+            const glm::vec3 c = base + glm::vec3(i & 1, (i >> 1) & 1, (i >> 2) & 1) * VOXEL_SIZE;
+            const glm::ivec3 cc(glm::floor(c / chunkSize));
+            auto* chunk = chunks->getChunk(ChunkCoord{cc.x, cc.y, cc.z});
+            if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+            const glm::ivec3 l = glm::clamp(glm::ivec3(glm::round((c - glm::vec3(cc) * chunkSize) / VOXEL_SIZE)),
+                                            glm::ivec3(0), glm::ivec3(CHUNK_SIZE));
+            const Voxel& voxel = chunk->voxels(l.x, l.y, l.z);
+            if (voxel.density >= best) {
+                best = voxel.density;
+                body.contactMaterial = voxel.material;
+            }
+        }
+    }
 
     VoxelPhysicsBody* VoxelPhysicsManager::createBody(
             const glm::vec3& position,
@@ -278,6 +315,20 @@ namespace gl3 {
         return lerp(c0, c1, fz);
     }
 
+    float VoxelPhysicsManager::solidFractionAround(const glm::vec3& p, float radius) {
+        constexpr int n = 2;
+        int solid = 0;
+        int total = 0;
+        for (int x = -n; x <= n; ++x)
+            for (int y = -n; y <= n; ++y)
+                for (int z = -n; z <= n; ++z) {
+                    const glm::vec3 q = p + glm::vec3(x, y, z) * (radius / n);
+                    ++total;
+                    if (sampleDensityTrilinear(q) > 0.0f) ++solid;
+                }
+        return total > 0 ? static_cast<float>(solid) / static_cast<float>(total) : 0.0f;
+    }
+
 
     bool VoxelPhysicsManager::checkVoxelCollision(
             VoxelPhysicsBody& body,
@@ -436,6 +487,8 @@ namespace gl3 {
             }
 
             body->impactVfxCooldown = glm::max(0.0f, body->impactVfxCooldown - dt);
+            body->groupCollisionGrace = glm::max(0.0f, body->groupCollisionGrace - dt);
+            body->contactCooldown = glm::max(0.0f, body->contactCooldown - dt);
 
             bool wasInFluid=body->inFluid;
             float fluid = sampleFluidDensityTrilinear(body->position);
@@ -515,6 +568,13 @@ namespace gl3 {
                 body->orientation = glm::normalize(body->orientation);
             }
 
+            // A spear points where it flies (mesh, probes and collision follow)
+            if (body->useAxisProbes && glm::length(body->velocity) > 1.0f) {
+                const glm::vec3 heading = glm::normalize(body->velocity);
+                body->orientation = glm::normalize(glm::quat(body->probeAxis, heading) * body->orientation);
+                body->probeAxis = heading;
+            }
+
             body->prevPosition = body->position;
             glm::vec3 delta = body->velocity * dt;
             float totalDist = glm::length(delta);
@@ -537,12 +597,27 @@ namespace gl3 {
                     steps = glm::clamp(steps, 1, maxSteps);
 
                     bool hit = false;
+                    glm::vec3 last = body->prevPosition;
 
                     for (int s = 1; s <= steps; ++s) {
                         float t = (float)s / (float)steps;
                         glm::vec3 p = body->prevPosition + delta * t;
                         if (bodyStepCallback) {
-                            bodyStepCallback(body, body->prevPosition, p);
+                            bodyStepCallback(body, last, p);   // this sub-step only
+                        }
+                        last = p;
+
+                        // Piercing bodies are stopped by the step callback, not by world contact
+                        if (body->shattered) {
+                            body->position = p;
+                            body->velocity = glm::vec3(0.0f);
+                            body->stuck = true;
+                            hit = true;
+                            break;
+                        }
+                        if (body->useAxisProbes) {
+                            body->position = p;
+                            continue;
                         }
 
                         glm::vec3 n;
@@ -562,6 +637,7 @@ namespace gl3 {
 
                             float impactSpeed = glm::length(body->velocity);
                             glm::vec3 contactPoint = body->position - n * body->radius;
+                            registerContact(chunkManager, *body, contactPoint, n, true);
 
                             if (voxelCollisionCallback && impactSpeed > 1.0f * VOXEL_SIZE && body->impactVfxCooldown <= 0.0f) {
                                 body->impactVfxCooldown = impactVfxBaseCooldown;
@@ -575,6 +651,14 @@ namespace gl3 {
                             }
 
                             if (body->stuck) {
+                                body->velocity = glm::vec3(0.0f);
+                                body->angularVelocity = glm::vec3(0.0f);
+                                hit = true;
+                                break;
+                            }
+
+                            if (body->useAxisProbes) {
+                                body->stuck = true;
                                 body->velocity = glm::vec3(0.0f);
                                 body->angularVelocity = glm::vec3(0.0f);
                                 hit = true;
@@ -610,6 +694,12 @@ namespace gl3 {
                             }*/
 
                             hit = true;
+                            if (body->payload) {
+                                registerContact(chunkManager, *body, p - n * body->radius, n, true);
+                                body->velocity = glm::vec3(0.0f);
+                                body->stuck = true;
+                                break;
+                            }
                             if (body->material < 7) {
                                 removedBodies.push_back(body->id);
                                 bodies[i] = std::move(bodies.back());
@@ -647,9 +737,8 @@ namespace gl3 {
                 VoxelPhysicsBody* bodyB = activeBodies[b];
 
                 if (bodyA->multicastGroup != 0 &&
-                    bodyA->multicastGroup == bodyB->multicastGroup) {
-                    continue;
-                }
+                    bodyA->multicastGroup == bodyB->multicastGroup &&
+                    (bodyA->groupCollisionGrace > 0.0f || bodyB->groupCollisionGrace > 0.0f)) continue;
 
                 float maxDist = bodyA->radius + bodyB->radius;
                 glm::vec3 delta = bodyB->position - bodyA->position;
@@ -662,6 +751,12 @@ namespace gl3 {
                 if (checkBodyBodyCollision(*bodyA, *bodyB, normal, penetration)) {
                     glm::vec3 contactPoint = (bodyA->position + bodyB->position) * 0.5f;
                     float impactSpeed = glm::length(bodyB->velocity - bodyA->velocity);
+
+                    // Copies from the same cast never set off each other
+                    if (bodyA->multicastGroup == 0 || bodyA->multicastGroup != bodyB->multicastGroup) {
+                        registerContact(chunkManager, *bodyA, contactPoint, -normal, false);
+                        registerContact(chunkManager, *bodyB, contactPoint, normal, false);
+                    }
 
                     bool doResolve = true;
                     if (bodyBodyPreSolveCallback) {
@@ -683,6 +778,11 @@ namespace gl3 {
             float& outPenetration)
     {
         TRACY_CPU_ZONE("VoxelPhysics::Sphere Intersects world");
+
+        if (body.useAxisProbes) {
+            TRACY_CPU_ZONE("VoxelPhysics::AxisProbes Intersects world");
+            return axisProbesIntersectWorld(body, center, outNormal, outPenetration);
+        }
 
         glm::vec3 n = sampleNormal(center);
         if (glm::length(n) < 1e-8f) n = glm::vec3(0,1,0);
@@ -798,10 +898,19 @@ namespace gl3 {
             glm::vec3& outNormal,
             float& outPenetration
     ) {
-        float radiusA = bodyA.radius;
-        float radiusB = bodyB.radius;
+        // Spears collide as a thin capsule along their axis, not as a huge sphere
+        const auto closest = [](const VoxelPhysicsBody& b, const glm::vec3& to, float& r) {
+            if (!b.useAxisProbes) { r = b.radius; return b.position; }
+            const glm::vec3 ab = b.probeAxis * b.probeLength;
+            const glm::vec3 a = b.position - ab * 0.5f;
+            r = b.probeRadius * 0.5f;
+            return a + ab * glm::clamp(glm::dot(to - a, ab) / glm::dot(ab, ab), 0.0f, 1.0f);
+        };
+        float radiusA, radiusB;
+        const glm::vec3 pointA = closest(bodyA, bodyB.position, radiusA);
+        const glm::vec3 pointB = closest(bodyB, pointA, radiusB);
 
-        glm::vec3 AtoB = bodyB.position - bodyA.position;
+        glm::vec3 AtoB = pointB - pointA;
         float distance = glm::length(AtoB);
 
         float minDist = radiusA + radiusB;
@@ -974,5 +1083,59 @@ namespace gl3 {
 
     bool VoxelPhysicsManager::isPointInFluid(const glm::vec3& worldPos) {
         return sampleFluidDensityTrilinear(worldPos) >= 0.0f;
+    }
+
+    void VoxelPhysicsManager::configureAxisProbes(VoxelPhysicsBody& body, const glm::vec3& axis,
+                                                  float length, float radius) {
+        if (glm::dot(axis, axis) < 1e-8f || length <= 0.0f || radius < 0.0f) {
+            body.useAxisProbes = false;
+            return;
+        }
+        body.useAxisProbes = true;
+        body.probeAxis = glm::normalize(axis);
+        body.probeLength = length;
+        body.probeRadius = radius;
+    }
+
+    bool VoxelPhysicsManager::axisProbesIntersectWorld(
+            const VoxelPhysicsBody& body, const glm::vec3& center,
+            glm::vec3& outNormal, float& outPenetration)
+    {
+        // `center` is the body midpoint; the axis runs base to tip.
+        const float skin = 0.02f * VOXEL_SIZE;
+        const glm::vec3 axis = body.probeAxis;
+        const glm::vec3 base = center - axis * (body.probeLength * 0.5f);
+        const glm::vec3 ref = std::abs(axis.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
+        const glm::vec3 u = glm::normalize(glm::cross(axis, ref));
+        const glm::vec3 v = glm::cross(u, axis);
+
+        bool hit = false;
+        float bestDepth = skin;
+        glm::vec3 bestNormal(0.0f);
+
+        auto test = [&](const glm::vec3& p) {
+            const float d = sampleDensityTrilinear(p);
+            if (d > bestDepth) {
+                bestDepth = d;
+                bestNormal = sampleNormal(p);
+                hit = true;
+            }
+        };
+
+        constexpr int shaftSamples = 4;
+        constexpr int rimSamples = 6;
+        test(base + axis * body.probeLength);
+        for (int i = 0; i <= shaftSamples; ++i)
+            test(base + axis * (body.probeLength * i / shaftSamples));
+        for (int i = 0; i < rimSamples; ++i) {
+            const float a = glm::two_pi<float>() * i / rimSamples;
+            test(base + (u * std::cos(a) + v * std::sin(a)) * body.probeRadius);
+        }
+
+        if (!hit) return false;
+        if (glm::length(bestNormal) < 1e-8f) bestNormal = glm::vec3(0, 1, 0);
+        outNormal = glm::normalize(bestNormal);
+        outPenetration = bestDepth;
+        return true;
     }
 }

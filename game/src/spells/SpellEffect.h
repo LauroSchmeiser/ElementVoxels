@@ -2,6 +2,9 @@
 #include "../rendering/VoxelStructures.h"
 #include "../physics/DestructibleObject.h"
 #include "../physics/VoxelPhysicsBody.h"
+#include "SpearGeometry.h"
+#include "SpellPayload.h"
+#include <memory>
 
 namespace gl3 {
 ////------------Spell-Systen-------------------------------------------
@@ -27,6 +30,7 @@ enum class FormationType {
     PYRAMID,
     CYLINDER,
     HOLLOW_SPHERE,
+    SPEAR,
     CUSTOM_SDF
 };
 typedef float (*SDFFunction)(const glm::vec3& p, void* userData);
@@ -42,6 +46,10 @@ struct FormationParams {
     float sizeZ = 1.0f;
     float radius = 1.0f;
     float innerRatio = 0.5f;
+    float hardnessBonus = 0.0f;     // spear only: from scale above the size cap
+    float pierceMultiplier = 1.0f;
+    std::shared_ptr<const SpellPayload> payload;   // trigger + effect, may be null
+    bool childCast = false;                        // spawned by a trigger
 
     SDFFunction customSDF = nullptr;
     void *customUserData = nullptr; // Optional user data
@@ -119,6 +127,26 @@ struct FormationParams {
         return params;
     }
 
+    static FormationParams Spear(
+            const glm::vec3& center,
+            const glm::vec3& direction,
+            float length,
+            float baseRadius
+    ) {
+        SpearGeometry geometry(center, direction, length, baseRadius);
+
+        FormationParams params;
+        params.type = FormationType::SPEAR;
+        params.center = center;
+        params.normal = glm::normalize(direction);
+        params.sizeX = baseRadius * 2.0f;
+        params.sizeY = baseRadius * 2.0f;
+        params.sizeZ = length;
+        glm::vec3 unused;
+        SpearGeometry::basis(params.normal, unused, params.up);
+        return params;
+    }
+
     // Evaluate the SDF at a point
     float evaluate(const glm::vec3 &p) const {
         glm::vec3 localP = p - center;
@@ -140,6 +168,8 @@ struct FormationParams {
                 return pyramidSDF(localP);
             case FormationType::CYLINDER:
                 return cylinderSDF(localP);
+            case FormationType::SPEAR:
+                return SpearGeometry(center, normal, sizeZ, sizeX * 0.5f).density(p);
             case FormationType::CUSTOM_SDF:
                 if (customSDF) {
                     return customSDF(p, customUserData);
@@ -165,6 +195,8 @@ struct FormationParams {
                 return glm::length(glm::vec3(sizeX, sizeY, sizeZ)) * 0.5f;
             case FormationType::CYLINDER:
                 return glm::length(glm::vec3(radius, sizeY * 0.5f, radius));
+            case FormationType::SPEAR:
+                return SpearGeometry(center, normal, sizeZ, sizeX * 0.5f).boundingRadius();
             default:
                 return glm::max(sizeX, glm::max(sizeY, sizeZ)) * 0.5f;
         }
@@ -259,6 +291,7 @@ struct SpellEffect {
     uint64_t physicsBodyId = 0;
     bool isPhysicsEnabled = false;
     uint64_t multicastGroup = 0;
+    float launchDelay = 0.0f;
     glm::vec3 initialVelocity = glm::vec3(0.0f);
 
     bool orbitEnabled = false;

@@ -2,6 +2,7 @@
 // All Rights Reserved by Lauro Schmeiser
 //
 
+#include <deque>
 #include "spellCastAsync.h"
 #include "SpellDefinition.h"
 
@@ -12,6 +13,10 @@
 #include <tracy/Tracy.hpp>
 
 namespace gl3 {
+
+    // Trigger-spawned casts wait here (guarded by mtx). One SpellCastAsync exists at a time.
+    static std::deque<SpellCastRequest> childBacklog;
+
 
     static inline int clampi(int v, int lo, int hi) { return std::max(lo, std::min(hi, v)); }
 
@@ -30,6 +35,7 @@ namespace gl3 {
         {
             std::lock_guard<std::mutex> lk(mtx);
             shouldStop = true;
+            childBacklog.clear();
             cv.notify_all();
         }
         if (worker.joinable())
@@ -48,7 +54,11 @@ namespace gl3 {
             return;
         }
 
-        queued = std::move(req);
+        if (!req.formations.empty() && req.formations.front().childCast) {
+            if (childBacklog.size() < 32) childBacklog.push_back(std::move(req));
+        } else {
+            queued = std::move(req);
+        }
         cv.notify_all();
     }
 
@@ -99,6 +109,11 @@ namespace gl3 {
                     inFlight = std::move(*queued);
                     queued.reset();
                 }
+                else if (!childBacklog.empty())
+                {
+                    inFlight = std::move(childBacklog.front());
+                    childBacklog.pop_front();
+                }
                 else
                 {
                     inFlight.reset();
@@ -130,10 +145,8 @@ namespace gl3 {
                 1.0f
         );
 
-        int maxVoxels = spellVoxelLimit(
-                req.baseFormationParams.getBoundingRadius(),
-                costScale
-        );
+        int maxVoxels = spellVoxelLimit(req.baseFormationParams.getBoundingRadius(), costScale);
+        maxVoxels *= std::max(1, req.voxelBudgetMultiplier);
 
         const std::size_t copyCount =
                 std::max<std::size_t>(1, req.formations.size());
@@ -452,6 +465,10 @@ namespace gl3 {
                         visual[i].targetPos = distPyramid(sampleIndex, sampleCount, target);
                         break;
 
+                    case FormationType::SPEAR:
+                        visual[i].targetPos = distSpear(sampleIndex, sampleCount, target);
+                        break;
+
                     case FormationType::CUSTOM_SDF:
                     default:
                         visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
@@ -521,6 +538,7 @@ namespace gl3 {
             out.ok = true;
             out.spell = spell;
             out.formations = req.formations;
+            out.formationDelays = req.formationDelays;
             if (req.physicsEnabled && req.formationDirections.size() == req.formations.size()) {
                 for (const glm::vec3& dir : req.formationDirections)
                     out.formationVelocities.push_back(glm::normalize(dir) * req.launchSpeed);
@@ -690,5 +708,45 @@ namespace gl3 {
             glm::vec3 local(u * p.sizeX, 0.0f, v * p.sizeZ);
             return p.center + local;
         }
+    }
+
+    glm::vec3 SpellCastAsync::distSpear(
+            size_t index, size_t total, const FormationParams& p)
+    {
+        if (total <= 1 || p.sizeX <= 0.0f || p.sizeZ <= 0.0f)
+            return p.center;
+
+        const float halfLength = p.sizeZ * 0.5f;
+        const float baseRadius = p.sizeX * 0.5f;
+        const float slantLength =
+                std::sqrt(halfLength * halfLength + baseRadius * baseRadius);
+        const float baseFraction = baseRadius / (slantLength + baseRadius);
+
+        const float selector = halton(static_cast<int>(index) + 1, 5);
+        glm::vec3 local;
+
+        if (selector < baseFraction) {
+            const float radius =
+                    baseRadius * std::sqrt(halton(static_cast<int>(index) + 1, 2));
+            const float angle =
+                    glm::two_pi<float>() * halton(static_cast<int>(index) + 1, 3);
+
+            local = glm::vec3(radius * std::cos(angle),
+                              radius * std::sin(angle),
+                              -halfLength);
+        } else {
+            const float axial =
+                    1.0f - std::sqrt(1.0f - halton(static_cast<int>(index) + 1, 2));
+            const float radius = baseRadius * (1.0f - axial);
+            const float angle = glm::pi<float>() * (3.0f - std::sqrt(5.0f)) *
+                                static_cast<float>(index);
+
+            local = glm::vec3(radius * std::cos(angle),
+                              radius * std::sin(angle),
+                              -halfLength + axial * p.sizeZ);
+        }
+
+        const glm::mat3 basis = makeBasisFromNormalUp(p.normal, p.up);
+        return p.center + basis * local;
     }
 }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <algorithm>
+#include <stdexcept>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
@@ -13,6 +14,8 @@
 #include "../../../extern/robin_hood.h"
 #include "../rendering/Chunk.h"
 #include "../rendering/VoxelStructures.h"
+#include "../rendering/FixedGridChunkManager.h"
+#include "MaterialHardness.h"
 
 #include <tracy/Tracy.hpp>
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
@@ -103,6 +106,182 @@ namespace gl3 {
             result.executionTimeMs =
                     std::chrono::duration<float, std::milli>(endTime - startTime).count();
 
+            return result;
+        }
+
+        enum class SweptCarveStatus {
+            Success,
+            MissingChunks,
+            UnknownAttackerMaterial,
+            UnknownTargetMaterial,
+            HardnessBlocked
+        };
+
+        struct SweptCarveResult {
+            CarveResult carve;
+            std::vector<ChunkCoord> missingChunks;
+            SweptCarveStatus status = SweptCarveStatus::Success;
+            uint32_t blockedMaterial = 0;
+        };
+
+        static SweptCarveResult carveSweptCapsule(
+                FixedGridChunkManager* manager,
+                const glm::vec3& start,
+                const glm::vec3& end,
+                float radius,
+                uint32_t attackerMaterial,
+                float hardnessBonus = 0.0f) {
+            if (!manager) throw std::invalid_argument("Null chunk manager");
+
+            auto finite = [](const glm::vec3& v) {
+                return std::isfinite(v.x) &&
+                       std::isfinite(v.y) &&
+                       std::isfinite(v.z);
+            };
+
+            const glm::vec3 delta = end - start;
+            const float lengthSquared = glm::dot(delta, delta);
+            const float chunkSize = CHUNK_SIZE * VOXEL_SIZE;
+
+            if (!finite(start) || !finite(end) || !std::isfinite(radius) ||
+                radius <= 0.0f || radius > 4.0f * VOXEL_SIZE ||
+                !std::isfinite(lengthSquared) ||
+                lengthSquared > chunkSize * chunkSize) {
+                throw std::invalid_argument("Invalid or oversized swept carve");
+            }
+
+            const float band = 1.5f * VOXEL_SIZE;
+            const glm::vec3 lower =
+                    glm::min(start, end) - glm::vec3(radius + band);
+            const glm::vec3 upper =
+                    glm::max(start, end) + glm::vec3(radius + band);
+
+            const float limit =
+                    (static_cast<float>(manager->radius()) + 1.0f) * chunkSize;
+
+            if (!finite(lower) || !finite(upper) ||
+                glm::any(glm::lessThan(lower, glm::vec3(-limit))) ||
+                glm::any(glm::greaterThan(upper, glm::vec3(limit)))) {
+                throw std::out_of_range("Swept carve outside chunk grid");
+            }
+
+            const glm::ivec3 first(
+                    static_cast<int>(std::ceil(lower.x / chunkSize)) - 1,
+                    static_cast<int>(std::ceil(lower.y / chunkSize)) - 1,
+                    static_cast<int>(std::ceil(lower.z / chunkSize)) - 1);
+            const glm::ivec3 last(
+                    worldToChunk(upper.x),
+                    worldToChunk(upper.y),
+                    worldToChunk(upper.z));
+
+            SweptCarveResult result;
+
+            const auto attackerHardness = materialHardness(attackerMaterial);
+            if (!attackerHardness) {
+                result.status = SweptCarveStatus::UnknownAttackerMaterial;
+                result.blockedMaterial = attackerMaterial;
+                return result;
+            }
+
+            for (int x = first.x; x <= last.x; ++x)
+                for (int y = first.y; y <= last.y; ++y)
+                    for (int z = first.z; z <= last.z; ++z) {
+                        const ChunkCoord coord{x, y, z};
+                        const Chunk* chunk = manager->getChunk(coord);
+
+                        if (!chunk || chunk->isCleared || !chunk->voxelData)
+                            result.missingChunks.push_back(coord);
+                    }
+
+            if (!result.missingChunks.empty()) {
+                result.status = SweptCarveStatus::MissingChunks;
+                return result;
+            }
+
+            const auto begin = std::chrono::high_resolution_clock::now();
+
+            for (int pass = 0; pass < 2; ++pass) {
+            for (int cx = first.x; cx <= last.x; ++cx)
+                for (int cy = first.y; cy <= last.y; ++cy)
+                    for (int cz = first.z; cz <= last.z; ++cz) {
+                        const ChunkCoord coord{cx, cy, cz};
+                        Chunk* chunk = manager->getChunk(coord);
+                        const glm::vec3 origin = getChunkMin(coord);
+
+                        const glm::ivec3 minVoxel = glm::max(
+                                glm::ivec3(0),
+                                glm::ivec3(glm::ceil((lower - origin) / VOXEL_SIZE)));
+                        const glm::ivec3 maxVoxel = glm::min(
+                                glm::ivec3(CHUNK_SIZE),
+                                glm::ivec3(glm::floor((upper - origin) / VOXEL_SIZE)));
+
+                        bool changed = false;
+
+                        for (int x = minVoxel.x; x <= maxVoxel.x; ++x)
+                            for (int y = minVoxel.y; y <= maxVoxel.y; ++y)
+                                for (int z = minVoxel.z; z <= maxVoxel.z; ++z) {
+                                    Voxel& voxel = chunk->voxels(x, y, z);
+                                    if (voxel.type != 1u && voxel.type != 2u) continue;
+
+                                    const glm::vec3 point =
+                                            origin + glm::vec3(x, y, z) * VOXEL_SIZE;
+                                    const float t = lengthSquared > 1e-12f
+                                                    ? glm::clamp(
+                                                    glm::dot(point - start, delta) /
+                                                    lengthSquared,
+                                                    0.0f, 1.0f)
+                                                    : 0.0f;
+
+                                    const float cutDensity =
+                                            glm::length(point - (start + t * delta)) -
+                                            radius;
+
+                                    if (cutDensity >= band ||
+                                        cutDensity >= voxel.density) continue;
+
+                                    if (pass == 0) {
+                                        // Only voxels actually removed can block the cut.
+                                        if (cutDensity >= 0.0f) continue;
+
+                                        const auto targetHardness =
+                                                materialHardness(voxel.material);
+
+                                        if (!targetHardness) {
+                                            result.status =
+                                                    SweptCarveStatus::UnknownTargetMaterial;
+                                            result.blockedMaterial = voxel.material;
+                                            return result;
+                                        }
+
+                                        if (*attackerHardness + hardnessBonus <= *targetHardness) {
+                                            result.status =
+                                                    SweptCarveStatus::HardnessBlocked;
+                                            result.blockedMaterial = voxel.material;
+                                            return result;
+                                        }
+
+                                        continue;
+                                    }
+
+                                    voxel.density = cutDensity;
+                                    if (voxel.density < -0.5f) voxel.type = 0u;
+
+                                    changed = true;
+                                    ++result.carve.voxelsModified;
+                                }
+
+                        if (changed) {
+                            chunk->meshDirty = true;
+                            chunk->lightingDirty = true;
+                            chunk->updateTypeFlags();
+                            result.carve.modifiedChunks.push_back(coord);
+                        }
+                    }
+            }
+
+            result.carve.executionTimeMs =
+                    std::chrono::duration<float, std::milli>(
+                            std::chrono::high_resolution_clock::now() - begin).count();
             return result;
         }
 

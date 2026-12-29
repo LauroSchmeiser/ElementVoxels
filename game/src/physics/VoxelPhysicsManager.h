@@ -62,6 +62,11 @@ namespace gl3 {
 
         VoxelPhysicsBody* getBodyById(uint64_t id) const;
 
+        void configureAxisProbes(VoxelPhysicsBody& body, const glm::vec3& axis,
+                                 float length, float radius);
+
+        float solidFractionAround(const glm::vec3& p, float radius);
+
     private:
         FixedGridChunkManager* chunkManager;
         std::vector<std::unique_ptr<VoxelPhysicsBody>> bodies;
@@ -115,6 +120,9 @@ namespace gl3 {
 
         bool sphereIntersectsWorld(const VoxelPhysicsBody &body, const glm::vec3 &center, glm::vec3 &outNormal,
                                    float &outPenetration);
+
+        bool axisProbesIntersectWorld(const VoxelPhysicsBody& body, const glm::vec3& center,
+                                      glm::vec3& outNormal, float& outPenetration);
 
         float sampleFluidDensityTrilinear(const glm::vec3& worldPos);
         bool isPointInFluid(const glm::vec3& worldPos);

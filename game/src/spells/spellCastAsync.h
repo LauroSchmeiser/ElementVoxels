@@ -31,7 +31,9 @@ namespace gl3 {
         FormationParams baseFormationParams;
         std::vector<FormationParams> formations;
         std::vector<glm::vec3> formationDirections;
+        std::vector<float> formationDelays;
         int minVisualVoxelsPerCopy = 1;
+        int voxelBudgetMultiplier = 1;
         bool preserveFormation = false;
 
         // --- Physics snapshot (captured on main thread at cast time) ---
@@ -66,6 +68,7 @@ namespace gl3 {
         SpellEffect spell;
         std::vector<FormationParams> formations;
         std::vector<glm::vec3> formationVelocities;
+        std::vector<float> formationDelays;
         std::vector<AnimatedVoxel> visualVoxels;
 
         std::vector<CraterStampBatch::Stamp> craterStamps;
@@ -114,6 +117,9 @@ namespace gl3 {
         static glm::vec3 distPyramid(size_t index, size_t total, const FormationParams &p);
 
         static glm::vec3 distPlatform(size_t index, size_t total, const FormationParams &p);
+
+        static glm::vec3 distSpear(
+                size_t index, size_t total, const FormationParams& p);
 
     };
 

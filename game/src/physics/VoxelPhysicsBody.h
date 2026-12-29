@@ -2,10 +2,12 @@
 #pragma once
 #include <glm/glm.hpp>
 #include "glm/detail/type_quat.hpp"
+#include <memory>
 
 namespace gl3 {
     struct PhysicsMeshData;
     struct SpellEffect;
+    struct SpellPayload;
 
     struct VoxelPhysicsBody {
     // Transform
@@ -38,6 +40,7 @@ namespace gl3 {
 
     uint64_t id = 0;
     uint64_t multicastGroup = 0;
+    float groupCollisionGrace = 0.0f;
 
     bool orbitActive = false;
     glm::vec3 orbitAnchor = glm::vec3(0.0f);
@@ -52,5 +55,25 @@ namespace gl3 {
 
     float impactVfxCooldown = 0.0f;
     bool inFluid = false;
+
+    bool useAxisProbes = false;
+    glm::vec3 probeAxis = glm::vec3(0, 0, 1);
+    float probeLength = 0.0f;
+    float probeRadius = 0.0f;
+    float penetrationEnergy = 0.0f;
+    bool sharpContact = false;
+    bool pierceStarted = false;   // first step also cuts from the body centre to the tip
+    // Trigger state. payload == nullptr means nothing to trigger.
+    std::shared_ptr<const SpellPayload> payload;
+    float triggerAge = 0.0f;
+    float contactCooldown = 0.0f;
+    int contactCount = 0;
+    bool contactPending = false;
+    bool tipInSolid = false;
+    glm::vec3 contactPoint = glm::vec3(0.0f);
+    glm::vec3 contactNormal = glm::vec3(0.0f);
+    glm::vec3 contactVelocity = glm::vec3(0.0f);
+    uint32_t contactMaterial = 0xFFFFFFFFu;
+    bool shattered = false;       // physics removes the body, no voxels left behind
 };
 }

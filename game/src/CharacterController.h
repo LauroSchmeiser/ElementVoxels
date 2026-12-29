@@ -102,6 +102,7 @@ namespace gl3 {
         glm::vec3 currentContactPoint = glm::vec3(0.0f);
         glm::vec3 currentContactNormal = glm::vec3(0.0f, 1.0f, 0.0f);
         bool hasWorldContact = false;
+        float lastApproachSpeed = 0.0f;
 
         bool isInFluid = false;
         uint32_t immersedMaterial = 0;
@@ -228,6 +229,7 @@ namespace gl3 {
         uint32_t getCurrentContactMaterial() const { return state.currentContactMaterial; }
         uint8_t getCurrentContactType() const { return state.currentContactType; }
         bool hasWorldContact() const { return state.hasWorldContact; }
+        float getLastApproachSpeed() const { return state.lastApproachSpeed; }
         glm::vec3 getCurrentContactPoint() const { return state.currentContactPoint; }
         glm::vec3 getCurrentContactNormal() const { return state.currentContactNormal; }
         void setCameraForward(const glm::vec3& forward) { state.cameraForward = forward; }

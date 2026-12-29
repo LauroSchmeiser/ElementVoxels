@@ -14,6 +14,17 @@
 
 namespace gl3 {
 
+    static void configureSpellProbes(VoxelPhysicsManager& physics,
+                                     VoxelPhysicsBody& body,
+                                     const FormationParams& form)
+    {
+        body.payload = form.payload;
+        if (form.type != FormationType::SPEAR) return;
+        // hardness * distance: stone (4.0) = 0.75 spear lengths, earth (1.5) = 2 lengths
+        body.penetrationEnergy = 3.0f * form.sizeZ * form.pierceMultiplier;
+        physics.configureAxisProbes(body, form.normal, form.sizeZ, form.sizeX * 0.5f);
+    }
+
     SpellSystem::SpellSystem(SpellWorldContext c)
             : ctx(std::move(c)) {
         spellCastAsync = std::make_unique<SpellCastAsync>();
@@ -194,16 +205,32 @@ namespace gl3 {
         req.orbitUp = definition.orbitUp;
         req.launchDir = direction;
         req.launchSpeed = definition.launchSpeed;
+        if (definition.formation.type == FormationType::SPEAR)
+            req.launchSpeed = std::min(req.launchSpeed, 150.0f * VOXEL_SIZE); // readable flight
         req.lifetime = 20.0f;
         req.materialCostScale = definition.materialCostScale;
         req.preserveFormation = true;
-        req.formations = spellFormations(definition);
-        req.minVisualVoxelsPerCopy = definition.radial ? 3 : 1;
-        if (definition.radial) {
-            for (const glm::vec3& dir : spellRadialDirections(static_cast<int>(req.formations.size()))) {
-                req.formationDirections.push_back(definition.radialInward ? -dir : dir);
+        const auto shots = spellShots(definition, direction);
+        const std::size_t baseCount = std::max<std::size_t>(1, spellFormations(definition).size());
+        req.formations.reserve(shots.size());
+        for (const SpellShot& shot : shots) {
+            FormationParams formation = shot.formation;
+
+            if (formation.type == FormationType::SPEAR &&
+                definition.launchSpeed > 0.0f) {
+                glm::vec3 launchDirection = shot.direction;
+                if (glm::dot(launchDirection, launchDirection) < 0.000001f)
+                    launchDirection = glm::vec3(0, 0, -1);
+
+                formation.normal = glm::normalize(launchDirection);
             }
+
+            req.formations.push_back(formation);
+            req.formationDirections.push_back(shot.direction);
+            req.formationDelays.push_back(shot.delay);
         }
+        req.minVisualVoxelsPerCopy = definition.radial ? 3 : 1;
+        req.voxelBudgetMultiplier = static_cast<int>(shots.size() / baseCount);
 
         spellCastAsync->enqueueOrReplaceQueued(std::move(req));
     }
@@ -345,6 +372,7 @@ namespace gl3 {
                 SpellEffect spell = r.spell;
                 spell.ID = nextSpellID++;
                 if (c < r.formationVelocities.size()) spell.initialVelocity = r.formationVelocities[c];
+                if (c < r.formationDelays.size()) spell.launchDelay = r.formationDelays[c];
                 spell.center = formation.center;
                 spell.formationParams = formation;
                 spell.radius = formation.getBoundingRadius();
@@ -415,7 +443,8 @@ namespace gl3 {
             }
         }
 
-        if (removedSpell && ctx.physics) {
+        (void)removedSpell;
+        if (ctx.physics) {
             for (auto& spell : activeSpells) {
                 if (!spell.physicsBodyId) continue;
 
@@ -473,6 +502,19 @@ namespace gl3 {
         if (s.physicsBodyId != 0 && !s.physicsBody) {
             s.markForRemoval = true;
             return;
+        }
+
+        if (s.physicsBody && s.launchDelay > 0.0f) {
+            s.launchDelay -= dt;
+            if (s.launchDelay > 0.0f) {
+                s.physicsBody->active = false;
+                s.physicsBody->velocity = glm::vec3(0.0f);
+            } else {
+                s.launchDelay = 0.0f;
+                s.physicsBody->active = true;
+                s.physicsBody->velocity = s.initialVelocity;
+                s.physicsBody->groupCollisionGrace = 0.75f;
+            }
         }
 
         // Handle burning spells
@@ -605,6 +647,11 @@ namespace gl3 {
 
             if (s.physicsBody) {
                 s.physicsBody->multicastGroup = s.multicastGroup;
+                s.physicsBody->groupCollisionGrace = s.multicastGroup != 0 ? 0.75f : 0.0f;
+                if (s.launchDelay > 0.0f) {
+                    s.physicsBody->active = false;
+                    s.physicsBody->velocity = glm::vec3(0.0f);
+                }
 
                 if (s.orbitEnabled) {
                     s.physicsBody->orbitActive = true;
@@ -659,9 +706,7 @@ namespace gl3 {
                 body = ctx.physics->getBodyById(spellIt->physicsBodyId);
             }
 
-            if (spellIt->physicsBodyId != 0 &&
-                body &&
-                !body->orbitActive &&
+            if (spellIt->physicsBodyId != 0 && body && !body->orbitActive && !body->payload && spellIt->launchDelay <= 0.0f &&
                 glm::length(body->velocity) < 0.5f) {
                 spellIt->markForRemoval = true;
             }
@@ -888,6 +933,7 @@ namespace gl3 {
                                                reinterpret_cast<void *>((uintptr_t) live2->ID);
 
                                        live2->physicsBody->velocity = live2->initialVelocity;
+                                       configureSpellProbes(*ctx.physics, *live2->physicsBody, live2->formationParams);
                                        live2->isPhysicsEnabled = true;
 
                                        initSpellDestructibleVolume(*live2);
@@ -1098,6 +1144,7 @@ namespace gl3 {
 
                 spell.physicsBody->userData = reinterpret_cast<void *>((uintptr_t) spell.ID);
                 spell.physicsBody->velocity = spell.initialVelocity;
+                configureSpellProbes(*ctx.physics, *spell.physicsBody, spell.formationParams);
                 spell.physicsBody->orientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 
                 initSpellDestructibleVolume(spell);
@@ -1113,7 +1160,9 @@ namespace gl3 {
             return;
         }
 
-        if (spell.multicastGroup != 0 || spell.orbitEnabled) {
+        if (spell.multicastGroup != 0 || spell.orbitEnabled ||
+            spell.formationParams.type == FormationType::SPEAR ||
+            spell.formationParams.payload) {
             const auto& form = spell.formationParams;
 
             glm::vec3 extents(
@@ -1166,6 +1215,7 @@ namespace gl3 {
                 spell.physicsBody->userData =
                         reinterpret_cast<void*>((uintptr_t)spell.ID);
                 spell.physicsBody->velocity = spell.initialVelocity;
+                configureSpellProbes(*ctx.physics, *spell.physicsBody, spell.formationParams);
                 spell.physicsBody->orientation =
                         glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 
@@ -1173,7 +1223,7 @@ namespace gl3 {
                 rebuildDestructibleMeshIfNeeded(spell.destruct);
                 spell.physicsBody->renderMesh = &spell.destruct.mesh;
             } else {
-                std::cerr << "Cannot create physics body for multicast copy\n";
+                std::cerr << "Cannot create physics body for spell\n";
             }
 
             return;
@@ -1407,6 +1457,7 @@ namespace gl3 {
 
                 spell.physicsBody->userData = reinterpret_cast<void *>((uintptr_t) spell.ID);
                 spell.physicsBody->velocity = spell.initialVelocity;
+                configureSpellProbes(*ctx.physics, *spell.physicsBody, spell.formationParams);
                 spell.physicsBody->orientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
                 initSpellDestructibleVolume(spell);
                 rebuildDestructibleMeshIfNeeded(spell.destruct);
@@ -1445,7 +1496,7 @@ namespace gl3 {
         if (spell.physicsBody) {
             spell.physicsBody->userData = reinterpret_cast<void *>((uintptr_t) spell.ID);
             spell.physicsBody->velocity = spell.initialVelocity;
-
+            configureSpellProbes(*ctx.physics, *spell.physicsBody, spell.formationParams);
             spell.physicsBody->orientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             initSpellDestructibleVolume(spell);
             rebuildDestructibleMeshIfNeeded(spell.destruct);
@@ -1744,15 +1795,47 @@ namespace gl3 {
 
         if (spell.formationParams.type == FormationType::SPHERE) {
             halfExtWorld = glm::vec3(spell.formationParams.radius);
+        } else if (spell.formationParams.type == FormationType::SPEAR) {
+            const FormationParams& form = spell.formationParams;
+            const float baseRadius = form.sizeX * 0.5f;
+            const glm::vec3 axis = glm::abs(form.normal);
+
+            const glm::vec3 radial = glm::sqrt(
+                    glm::max(glm::vec3(0.0f), glm::vec3(1.0f) - axis * axis)
+            );
+
+            halfExtWorld = axis * (form.sizeZ * 0.5f) + radial * baseRadius +
+                           glm::vec3(VOXEL_SIZE * 0.5f); // empty border so the mesh closes
+
+            d.voxelSize = glm::clamp(
+                    baseRadius / 3.0f,
+                    VOXEL_SIZE / 8.0f,
+                    VOXEL_SIZE
+            );
         } else {
-            float r = spell.formationParams.getBoundingRadius();
-            halfExtWorld = glm::vec3(r);
+            halfExtWorld = glm::vec3(spell.formationParams.getBoundingRadius());
         }
 
-        glm::ivec3 cornerDims = dimsFromHalfExtents(halfExtWorld, VOXEL_SIZE);
-        d.volume.init(cornerDims, VOXEL_SIZE);
+        glm::ivec3 cornerDims = dimsFromHalfExtents(halfExtWorld, d.voxelSize);
 
-        glm::vec3 localHalf = halfExtentsFromVolumeDims(cornerDims, VOXEL_SIZE);
+        if (spell.formationParams.type == FormationType::SPEAR) {
+            const std::size_t maxCorners = 200000;
+
+            const auto cornerCount = [](const glm::ivec3& dims) {
+                return static_cast<std::size_t>(dims.x) *
+                       static_cast<std::size_t>(dims.y) *
+                       static_cast<std::size_t>(dims.z);
+            };
+
+            while (cornerCount(cornerDims) > maxCorners) {
+                d.voxelSize *= 1.25f;
+                cornerDims = dimsFromHalfExtents(halfExtWorld, d.voxelSize);
+            }
+        }
+
+        d.volume.init(cornerDims, d.voxelSize);
+
+        glm::vec3 localHalf = halfExtentsFromVolumeDims(cornerDims, d.voxelSize);
         glm::vec3 centerLocal = localHalf;
         d.localCenterOffsetWorld = centerLocal;
 

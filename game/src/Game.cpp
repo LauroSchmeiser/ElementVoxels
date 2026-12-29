@@ -19,6 +19,7 @@
 #include "Entities/EnemyManager.h"
 #include "Entities/LocalMarchingCubes.h"
 #include "physics/MaterialCollisionPolicy.h"
+#include "physics/Penetration.h"
 
 #ifndef TRACY_GPU_ENABLED
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
@@ -658,6 +659,21 @@ namespace gl3 {
                 [this](gl3::VoxelPhysicsBody* body, const glm::vec3& hitPos,
                        const glm::vec3& hitNormal, float impactSpeed)
                 {
+                    // Enemies slamming into a thin edge or point get cut
+                    if (body && enemyManager &&
+                        -glm::dot(body->velocity, hitNormal) > 6.0f * VOXEL_SIZE) {
+                        for (auto& enemy : enemyManager->all()) {
+                            if (enemy.inst.bodyId != body->id) continue;
+                            const float sharpness = glm::clamp(
+                                    (0.3f - voxelPhysics->solidFractionAround(hitPos, 1.5f * VOXEL_SIZE)) / 0.3f,
+                                    0.0f, 1.0f);
+                            if (sharpness > 0.0f) {
+                                enemyManager->applyDamageSphere(body->id, hitPos, 0.5f * VOXEL_SIZE, 0.0f,
+                                                                sharpness * 150.0f); // tuning value
+                            }
+                            break;
+                        }
+                    }
                     onSpellCollision(body, hitPos, hitNormal, impactSpeed);
                 }
         );
@@ -702,6 +718,95 @@ namespace gl3 {
                 [this](gl3::VoxelPhysicsBody* body, const glm::vec3& from, const glm::vec3& to)
                 {
                     if (!body) return;
+                    if (body->ownerSpell &&
+                        body->ownerSpell->formationParams.type == FormationType::SPEAR &&
+                        body->useAxisProbes && !body->shattered) {
+                        const glm::vec3 tipOffset = body->probeAxis * (body->probeLength * 0.5f);
+                        const glm::vec3 fromTip = body->pierceStarted ? from + tipOffset : from;
+                        const glm::vec3 toTip = to + tipOffset;
+                        body->pierceStarted = true;
+
+                        const float stepLength = glm::length(toTip - fromTip);
+                        if (stepLength <= 1e-6f) return;
+                        const glm::vec3 dir = (toTip - fromTip) / stepLength;
+
+                        // Material of the densest solid corner around p. Air is stored as material 0
+                        // (= stone), so a nearest-voxel lookup would charge the spear for flying.
+                        const auto solidMaterial = [this](const glm::vec3& p) {
+                            const glm::vec3 base = glm::floor(p / VOXEL_SIZE) * VOXEL_SIZE;
+                            glm::vec3 best = p;
+                            float bestDensity = -1.0e9f;
+                            for (int i = 0; i < 8; ++i) {
+                                const glm::vec3 c = base + glm::vec3(i & 1, (i >> 1) & 1, (i >> 2) & 1) * VOXEL_SIZE;
+                                const float d = sampleDensityAtWorld(c);
+                                if (d > bestDensity) { bestDensity = d; best = c; }
+                            }
+                            return sampleMaterialAtWorld(chunkManager.get(), best);
+                        };
+
+                        // Walk the tip path, paying hardness * distance for solid ground
+                        const int samples = std::max(1, static_cast<int>(std::ceil(stepLength / (0.25f * VOXEL_SIZE))));
+                        const float ds = stepLength / static_cast<float>(samples);
+                        float travelled = 0.0f;
+                        bool broke = false;
+                        for (int i = 1; i <= samples && !broke; ++i) {
+                            const glm::vec3 p = fromTip + dir * (ds * static_cast<float>(i));
+                            if (sampleDensityAtWorld(p) >= 0.0f) {
+                                const uint32_t ground = solidMaterial(p);
+                                // A piercing spear "collides" each time the tip enters ground
+                                if (body->payload &&
+                                    (!body->tipInSolid || (body->payload->trigger == SpellTrigger::Material &&
+                                                           ground == body->payload->material))) {
+                                    if (!body->tipInSolid) ++body->contactCount;
+                                    body->contactPending = true;
+                                    body->contactPoint = p;
+                                    body->contactNormal = -dir;
+                                    body->contactVelocity = body->velocity;
+                                    body->contactMaterial = ground;
+                                }
+                                body->tipInSolid = true;
+                                const auto pen = evaluatePenetration(
+                                        static_cast<uint32_t>(body->material), ground,
+                                        ds, body->penetrationEnergy,
+                                        body->ownerSpell->formationParams.hardnessBonus);
+                                body->penetrationEnergy = pen.remainingEnergy;
+                                broke = pen.status != PenetrationStatus::Passed;
+                                travelled += pen.distance;
+                            } else {
+                                body->tipInSolid = false;
+                                travelled += ds;
+                            }
+                        }
+
+                        // Cut the tunnel in pieces the carver accepts
+                        const float cutRadius = glm::clamp(body->probeRadius * 0.8f,
+                                                           1.1f * VOXEL_SIZE, 4.0f * VOXEL_SIZE);
+                        const float piece = 0.5f * CHUNK_SIZE * VOXEL_SIZE;
+                        for (float done = 0.0f; done < travelled; done += piece) {
+                            try {
+                                const auto cut = VoxelCarver::carveSweptCapsule(
+                                        chunkManager.get(), fromTip + dir * done,
+                                        fromTip + dir * std::min(done + piece, travelled), cutRadius,
+                                        static_cast<uint32_t>(body->material),
+                                        body->ownerSpell->formationParams.hardnessBonus);
+                                if (cut.status == VoxelCarver::SweptCarveStatus::Success) {
+                                    for (const auto& c : cut.carve.modifiedChunks) markChunkModified(c);
+                                } else if (cut.status == VoxelCarver::SweptCarveStatus::HardnessBlocked) {
+                                    broke = true;
+                                    break;
+                                }
+                            } catch (const std::exception&) {
+                                break; // outside the chunk grid
+                            }
+                        }
+
+                        if (broke) {
+                            body->shattered = true;
+                            const glm::vec3 tint = body->ownerSpell->formationColor;
+                            spawnImpactEffect(fromTip + dir * travelled, -dir,
+                                              glm::length(body->velocity) / 400.0f, 100, tint);
+                        }
+                    }
                     if (body->material != 9) return;
                     switch(sampleMaterialAtWorld(chunkManager.get(),body->position+(glm::normalize(body->velocity)*body->radius)))
                     {
@@ -3506,6 +3611,25 @@ namespace gl3 {
                         break;
                 }
             }
+            if (characterController->hasWorldContact() &&
+                characterController->getLastApproachSpeed() > 6.0f * VOXEL_SIZE) {
+                const glm::vec3 contactPoint = characterController->getCurrentContactPoint();
+                const float sharpness = glm::clamp(
+                        (0.3f - voxelPhysics->solidFractionAround(contactPoint, 1.5f * VOXEL_SIZE)) / 0.3f,
+                        0.0f, 1.0f);
+
+                if (sharpness > 0.0f && !playerSharpContactActive) {
+                    registerPlayerDamage({
+                                                 sharpness * 0.15f * getPlayerMaxHealth(), // tuning value
+                                                 contactPoint,
+                                                 (float)glfwGetTime(),
+                                                 1.0f
+                                         });
+                }
+                playerSharpContactActive = sharpness > 0.0f;
+            } else {
+                playerSharpContactActive = false;
+            }
 
             glm::vec2 mouseDelta = getMouseDelta();
             for (int i = 0; i < subStepCount; ++i) {
@@ -3549,6 +3673,158 @@ namespace gl3 {
             {
                 TRACY_CPU_ZONE("Game::updateBodies()");
                 if (voxelPhysics) voxelPhysics->update(localDt, removedBodyIds);
+            }
+
+            // ---- Spell triggers ------------------------------------------------
+            if (voxelPhysics) {
+                TRACY_CPU_ZONE("Game::spellTriggers");
+                struct Fired {
+                    std::shared_ptr<const SpellPayload> payload;
+                    glm::vec3 point, normal, velocity;
+                    uint32_t material;
+                    glm::vec3 tint;
+                };
+                std::vector<Fired> fired;
+                std::vector<uint64_t> consumed;
+
+                for (const auto& owned : voxelPhysics->getBodies()) {
+                    VoxelPhysicsBody* body = owned.get();
+                    if (!body || !body->active) continue;
+
+                    const bool contact = body->contactPending;
+                    body->contactPending = false;
+
+                    if (!body->payload) {
+                        if (body->shattered) consumed.push_back(body->id);
+                        continue;
+                    }
+                    const SpellPayload& payload = *body->payload;
+                    body->triggerAge += localDt;
+                    const bool stopped = body->stuck || body->shattered ||
+                                         (!body->orbitActive && body->triggerAge > 0.2f &&
+                                          glm::length(body->velocity) < 0.5f);
+
+                    bool fire = false;
+                    switch (payload.trigger) {
+                        case SpellTrigger::Timer:
+                            fire = body->triggerAge >= payload.delay;
+                            break;
+                        case SpellTrigger::Collisions:   // a stopped spell cannot collide again
+                            fire = body->contactCount >= payload.collisions || stopped;
+                            break;
+                        case SpellTrigger::Material:
+                            fire = contact && body->contactMaterial == payload.material;
+                            if (!fire && stopped) {       // wrong material: behave like a normal spell
+                                body->payload.reset();
+                                if (body->shattered) consumed.push_back(body->id);
+                                continue;
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                    if (!fire) continue;
+
+                    Fired event{body->payload, body->position, glm::vec3(0.0f), body->velocity,
+                                static_cast<uint32_t>(body->material),
+                                body->ownerSpell ? body->ownerSpell->formationColor : glm::vec3(0.8f)};
+                    if (contact || (stopped && body->contactCount > 0)) {
+                        event.point = body->contactPoint;
+                        event.normal = body->contactNormal;
+                        event.velocity = body->contactVelocity;
+                        if (body->contactMaterial != 0xFFFFFFFFu) event.material = body->contactMaterial;
+                    }
+                    fired.push_back(event);
+                    consumed.push_back(body->id);
+                }
+
+                // Remove first: effects must not see (or re-trigger) the spent spell
+                for (const uint64_t id : consumed) {
+                    if (auto* body = voxelPhysics->getBodyById(id)) {
+                        if (body->ownerSpell) body->ownerSpell->physicsBody = nullptr;
+                        voxelPhysics->removeBody(id);   // the spell despawns, leaving no voxels
+                    }
+                }
+
+                for (const Fired& e : fired) {
+                    const SpellPayload& payload = *e.payload;
+                    const float radius = payload.radius;
+                    const glm::vec3 up = characterController->getUpDirection();
+                    const glm::vec3 normal = glm::length(e.normal) > 0.5f ? glm::normalize(e.normal) : up;
+
+                    spawnImpactEffect(e.point, normal, 2.0f, 200.0f, e.tint);
+
+                    const auto blast = [&](float carveStrength) {
+                        const float power = radius / (4.0f * VOXEL_SIZE);   // tuning values
+                        if (enemyManager) {
+                            std::vector<uint64_t> targets;
+                            for (auto& enemy : enemyManager->all()) {
+                                const auto* target = voxelPhysics->getBodyById(enemy.inst.bodyId);
+                                if (target && enemy.inst.hp > 0.0f &&
+                                    glm::distance(target->position, e.point) < radius + target->radius) {
+                                    targets.push_back(target->id);
+                                }
+                            }
+                            for (const uint64_t id : targets) {
+                                enemyManager->applyDamageSphere(id, e.point, radius, carveStrength,
+                                                                120.0f * power);
+                            }
+                        }
+                        const glm::vec3 toPlayer = characterController->getPosition() - e.point;
+                        const float distance = glm::length(toPlayer);
+                        if (distance < radius) {   // your own blasts hurt you too
+                            registerPlayerDamage({
+                                    getPlayerMaxHealth() * 0.2f * (1.0f - 0.5f * distance / radius),
+                                    toPlayer,
+                                    (float)glfwGetTime(),
+                                    5.5f
+                            });
+                        }
+                    };
+
+                    switch (payload.reaction) {
+                        case SpellReaction::DamageBurst:
+                            blast(0.0f);
+                            break;
+                        case SpellReaction::Explosion:
+                            blast(3.0f);
+                            convertSolidWorldToType(e.point, radius, 0);
+                            break;
+                        case SpellReaction::Convert:      // same as the ConvertToFluid ability
+                            convertSolidWorldToType(e.point, radius, 3);
+                            break;
+                        case SpellReaction::Expand:       // same as the ExpandFluid ability
+                            convertEmptyWorldToMaterial(e.point, radius, e.material);
+                            convertEmptyWorldToType(e.point, radius, 3);
+                            break;
+                        case SpellReaction::Cast: {
+                            if (!spellSystem) break;
+                            SpellDefinition child;
+                            child.shape = payload.castShape;
+                            child.motion = payload.castMotion;
+                            child.scale = payload.castScale;
+                            child.materials = payload.materials;
+
+                            glm::vec3 direction = glm::length(e.velocity) > 0.5f
+                                                  ? glm::normalize(e.velocity) : normal;
+                            if (glm::dot(direction, e.normal) < 0.0f)
+                                direction = glm::reflect(direction, normal);
+
+                            auto resolved = resolveSpellDefinition(child, e.point, direction, up);
+                            if (child.motion != SpellMotion::Orbit && glm::length(e.normal) > 0.5f) {
+                                resolved.formation.center +=
+                                        normal * (resolved.formation.getBoundingRadius() *
+                                                  (child.motion == SpellMotion::Static ? 0.5f : 1.0f) + VOXEL_SIZE);
+                            }
+                            resolved.formation.childCast = true;
+                            positionOrbitFormation(resolved, direction, up);   // orbits the trigger point
+                            spellSystem->castDefinition(resolved, direction);
+                            break;
+                        }
+                        default:
+                            break;
+                    }
+                }
             }
 
             accumulator -= fixedTimeStep;
@@ -3608,6 +3884,11 @@ namespace gl3 {
 
         // Your original damage
         float dmg = glm::sqrt(body->mass * hitSpeed);
+        const bool tipFirstSpear = body->ownerSpell &&
+                                   body->ownerSpell->formationParams.type == FormationType::SPEAR &&
+                                   body->useAxisProbes &&
+                                   glm::dot(body->probeAxis, velDir) > 0.7f;
+        if (tipFirstSpear) dmg *= 2.0f; // tuning value; sharp bonus
 
         // Apply approach scaling (comment out if you want full damage once threshold passes)
         //dmg *= approach01;
@@ -3693,7 +3974,36 @@ namespace gl3 {
             return;
         }
 
+        auto applySpearSharpHit = [&](gl3::VoxelPhysicsBody* spearBody,
+                                      gl3::VoxelPhysicsBody* target,
+                                      const glm::vec3& normalIntoTarget)
+        {
+            if (!spearBody || !target || !spearBody->useAxisProbes) return;
+            if (!spearBody->ownerSpell ||
+                spearBody->ownerSpell->formationParams.type != FormationType::SPEAR) return;
 
+            const float speed = glm::length(spearBody->velocity);
+            if (speed < 1e-6f) return;
+            if (glm::dot(spearBody->probeAxis, spearBody->velocity / speed) < 0.7f) return;
+
+            const float power = calculateImpactPower(spearBody->mass, normalImpactSpeed);
+            if (power <= 0.0f) return;
+
+            const glm::vec3 tip = spearBody->position +
+                                  spearBody->probeAxis * (spearBody->probeLength * 0.5f);
+
+            if (enemyManager) {
+                enemyManager->applyDamageSphere(
+                        target->id,
+                        tip,
+                        0.5f * VOXEL_SIZE,
+                        0.0f,
+                        power * 900.0f); // tuning value (spears fly slower now); bonus on top of normal impact
+            }
+        };
+
+        applySpearSharpHit(bodyA, bodyB, -hitNormal);
+        applySpearSharpHit(bodyB, bodyA, hitNormal);
 
         auto applyDamageToOneBody = [&](gl3::VoxelPhysicsBody* self,
                                         gl3::VoxelPhysicsBody* other,
@@ -5406,12 +5716,15 @@ bool Game::shouldKeepChunkResident(
                 definition,
                 center,
                 direction,
-                characterController->getUpDirection());
+                characterController->getUpDirection(),
+                sizeMultiplier);
 
-        result.formation.radius *= sizeMultiplier;
-        result.formation.sizeX *= sizeMultiplier;
-        result.formation.sizeY *= sizeMultiplier;
-        result.formation.sizeZ *= sizeMultiplier;
+        if (result.formation.type != FormationType::SPEAR) {   // spear applies it above, with its cap
+            result.formation.radius *= sizeMultiplier;
+            result.formation.sizeX *= sizeMultiplier;
+            result.formation.sizeY *= sizeMultiplier;
+            result.formation.sizeZ *= sizeMultiplier;
+        }
 
         result.orbitFollowsPlayer =
                 result.orbitEnabled &&
@@ -5420,10 +5733,16 @@ bool Game::shouldKeepChunkResident(
         result.orbitEnemyBodyId =
                 result.orbitEnabled ? targetEnemyId : 0;
 
-        positionOrbitFormation(
-                result,
-                direction,
-                characterController->getUpDirection());
+        // Thrown spear: put the tip on the aim point, not the middle of the shaft
+        if (result.formation.type == FormationType::SPEAR && result.launchSpeed > 0.0f && !result.radial &&
+            definition.targeting == TargetingType::FreeTargeting) {
+            const float half = result.formation.sizeZ * 0.5f;
+            const float aim = glm::dot(result.formation.center - cameraPos, direction);
+            result.formation.center = cameraPos + direction * std::max(aim - half, half + 2.0f * VOXEL_SIZE);
+        }
+
+        result.patternOrigin = playerPosition;
+        positionOrbitFormation(result, direction, characterController->getUpDirection());
 
         return result;
     }
@@ -5451,8 +5770,16 @@ bool Game::shouldKeepChunkResident(
         const int slot = heldSpellSlot();
         if (slot < 0) return;
 
-        const auto formations = spellFormations(
-                resolvePlayerSpell(static_cast<std::size_t>(slot)));
+        // Same shots and directions that casting will use
+        const auto resolved = resolvePlayerSpell(static_cast<std::size_t>(slot));
+        std::vector<FormationParams> formations;
+        for (const SpellShot& shot : spellShots(resolved, getCameraFront())) {
+            if (shot.delay > 0.0f) continue;
+            FormationParams f = shot.formation;
+            if (f.type == FormationType::SPEAR && resolved.launchSpeed > 0.0f)
+                f.normal = glm::normalize(shot.direction);
+            formations.push_back(f);
+        }
 
         const float aspect = windowHeight == 0
                              ? static_cast<float>(windowWidth)
@@ -5545,6 +5872,85 @@ bool Game::shouldKeepChunkResident(
                         previewCylinderVertexCount
                 );
                 glBindVertexArray(0);
+            } else if (formation.type == FormationType::SPEAR) {
+                static GLuint spearProgram = 0;
+                if (!spearProgram) {
+                    const char* vs = R"(#version 330 core
+                        layout(location = 0) in vec3 aPos;
+                        layout(location = 1) in vec3 aNormal;
+                        uniform mat4 mvp;
+                        out vec3 normal;
+                        void main() { normal = aNormal; gl_Position = mvp * vec4(aPos, 1.0); })";
+                    const char* fs = R"(#version 330 core
+                        in vec3 normal;
+                        uniform vec4 color;
+                        out vec4 fragColor;
+                        void main() {
+                            float light = 0.6 + 0.4 * abs(dot(normalize(normal), normalize(vec3(0.4, 0.8, 0.45))));
+                            fragColor = vec4(color.rgb * light, color.a);
+                        })";
+                    const auto compile = [](GLenum type, const char* source) {
+                        const GLuint shader = glCreateShader(type);
+                        glShaderSource(shader, 1, &source, nullptr);
+                        glCompileShader(shader);
+                        GLint ok = 0;
+                        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+                        if (!ok) std::cerr << "Spear preview shader failed to compile\n";
+                        return shader;
+                    };
+                    const GLuint v = compile(GL_VERTEX_SHADER, vs);
+                    const GLuint f = compile(GL_FRAGMENT_SHADER, fs);
+                    spearProgram = glCreateProgram();
+                    glAttachShader(spearProgram, v);
+                    glAttachShader(spearProgram, f);
+                    glLinkProgram(spearProgram);
+                    glDeleteShader(v);
+                    glDeleteShader(f);
+                }
+
+                static GLuint spearVAO = 0, spearVBO = 0;
+                static GLsizei spearVertexCount = 0;
+                if (!spearVAO) {
+                    const auto data = SpearGeometry::previewTriangles(); // position, normal
+                    spearVertexCount = static_cast<GLsizei>(data.size() / 2);
+                    glGenVertexArrays(1, &spearVAO);
+                    glGenBuffers(1, &spearVBO);
+                    glBindVertexArray(spearVAO);
+                    glBindBuffer(GL_ARRAY_BUFFER, spearVBO);
+                    glBufferData(GL_ARRAY_BUFFER, data.size() * sizeof(glm::vec3), data.data(), GL_STATIC_DRAW);
+                    glEnableVertexAttribArray(0);
+                    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 2 * sizeof(glm::vec3), nullptr);
+                    glEnableVertexAttribArray(1);
+                    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 2 * sizeof(glm::vec3),
+                                          reinterpret_cast<void*>(sizeof(glm::vec3)));
+                }
+
+                const glm::vec3 axis = glm::normalize(formation.normal);
+                glm::vec3 u, v;
+                SpearGeometry::basis(axis, u, v);
+                const float r = formation.sizeX * 0.5f;
+                const glm::mat4 model(glm::vec4(u * r, 0.0f), glm::vec4(v * r, 0.0f),
+                                      glm::vec4(axis * formation.sizeZ, 0.0f),
+                                      glm::vec4(formation.center, 1.0f));
+
+                const glm::mat4 mvp = projection * view * model;
+                const GLboolean culling = glIsEnabled(GL_CULL_FACE);
+                glDisable(GL_CULL_FACE);
+                glUseProgram(spearProgram);
+                glUniformMatrix4fv(glGetUniformLocation(spearProgram, "mvp"), 1, GL_FALSE, &mvp[0][0]);
+                const GLint colorLocation = glGetUniformLocation(spearProgram, "color");
+                glBindVertexArray(spearVAO);
+
+                glUniform4f(colorLocation, 0.4f, 0.75f, 1.0f, 0.3f);   // filled body
+                glDrawArrays(GL_TRIANGLES, 0, spearVertexCount);
+                glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);             // edges
+                glUniform4f(colorLocation, 0.75f, 0.92f, 1.0f, 0.8f);
+                glDrawArrays(GL_TRIANGLES, 0, spearVertexCount);
+                glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+                glBindVertexArray(0);
+                if (culling) glEnable(GL_CULL_FACE);
+                spellPreviewShader->use();   // for the next formation
             } else {
                 spellPreviewShader->setInt("uPreviewMode", 1);
 
