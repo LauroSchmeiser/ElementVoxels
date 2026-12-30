@@ -1,7 +1,7 @@
 #include <algorithm>
 #include "Game.h"
 #include "CharacterController.h"
-#include "VoxelCollision.h"
+#include "physics/VoxelCollision.h"
 
 
 namespace gl3 {
