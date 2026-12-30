@@ -879,8 +879,21 @@ namespace gl3 {
 
         SpellcraftLoadout spellcraftLoadout = [] {
             SpellcraftLoadout loadout{};
+
+            loadout[0].shape = SpellShape::Cube;
+            loadout[0].motion = SpellMotion::Static;
+            loadout[0].scale = 20.0f;
+            loadout[0].targeting = TargetingType::FixedDistance;
+            loadout[0].targetDistance = 500.0f;
+
             loadout[1].shape = SpellShape::Spear;
             loadout[1].motion = SpellMotion::Projectile;
+
+            loadout[2].shape = SpellShape::HollowSphere;
+            loadout[2].motion = SpellMotion::Static;
+            loadout[2].scale = 30.0f;
+            loadout[2].targeting = TargetingType::PlayerPosition;
+
             return loadout;
         }();
 

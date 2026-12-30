@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <unordered_set>
+#include <algorithm>
 #include "spellCastAsync.h"
 #include "SpellDefinition.h"
 
@@ -13,6 +14,8 @@
 #include <cstring>
 #include <iostream>
 #include <tracy/Tracy.hpp>
+
+#include "AssemblyTargets.h"
 
 namespace gl3 {
 
@@ -149,6 +152,7 @@ namespace gl3 {
         out.ok = false;
         jobConsumed.clear();
 
+        std::size_t realCount = 0;
         const float radiusSq = req.searchRadius * req.searchRadius;
 
         const float costScale = glm::clamp(
@@ -350,23 +354,23 @@ namespace gl3 {
         glm::vec3 avgColor(0.0f);
         {
             ZoneScopedN("SpellCastAsync::runJob::BuildVisualVoxels");
-            // Cubes on screen are capped; the rest of the cost is only removed from the world
-            const std::size_t visualSize = std::min<std::size_t>(candidates.size() / 2, 500);
+            // Voxels taken from the world (decides the spell's size)
+            realCount = std::min<std::size_t>(candidates.size() / 2, 500);
+            // Cubes on screen: enough to form a closed shape, cloned if material is scarce
+            const std::size_t visualSize =
+                    candidates.empty() ? 0 : std::clamp<std::size_t>(realCount, 240, 500);
             visual.reserve(visualSize);
 
             for (size_t i = 0; i < visualSize; ++i)
             {
                 AnimatedVoxel av;
-                Candidate c= candidates.at(i);
-                av.currentPos = c.worldPos;
-                av.originalVoxelPos = c.worldPos;
+                const Candidate& c = candidates[i % candidates.size()];
+                const float spread = i < candidates.size() ? 0.0f : 0.4f * VOXEL_SIZE;
+                av.currentPos = c.worldPos + glm::vec3(std::sin(i * 12.9f), std::sin(i * 78.2f),
+                                                       std::sin(i * 37.7f)) * spread;
                 av.color = c.color;
-                av.normal = glm::vec3(0,1,0);
                 av.isAnimating = true;
                 av.hasArrived = false;
-                av.animationSpeed = (glm::pow(req.strength,2)/glm::sqrt(req.baseFormationParams.radius))*2;
-                av.animationSpeed=glm::min(av.animationSpeed,9.5f);
-                av.animationSpeed=glm::max(av.animationSpeed,9.5f);
                 visual.push_back(av);
 
                 avgColor += av.color;
@@ -374,6 +378,13 @@ namespace gl3 {
 
             if (!visual.empty())
                 avgColor /= (float)visual.size();
+
+            // Cubes look like the spell, not like the voxels they were taken from
+            for (AnimatedVoxel& av : visual)
+            {
+                av.color = avgColor;   // same as spell.formationColor
+                av.material = static_cast<uint32_t>(*resolvedMaterial);
+            }
         }
 
         // -------------------------------
@@ -386,7 +397,7 @@ namespace gl3 {
             const float voxelVolumeWorld = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
             // Paying more must not inflate the shape, so sizing keeps the old ceiling
             const std::size_t sizingCount = std::min<std::size_t>(
-                    visual.size(), 250u * std::max(1, req.voxelBudgetMultiplier));
+                    realCount, 250u * std::max(1, req.voxelBudgetMultiplier));
             float desiredVolumeWorld = (float)sizingCount * voxelVolumeWorld / costScale;
 
             const float packingEfficiency = 0.3f;
@@ -446,59 +457,21 @@ namespace gl3 {
 
             adjusted.center = req.center;
 
-            for (size_t i = 0; i < visual.size(); ++i)
+            // Each copy gets its own shell; spare cubes double up on the same spots
+            for (std::size_t copy = 0; copy < copyCount; ++copy)
             {
-                const std::size_t copy = i % copyCount;
-                const std::size_t sampleIndex = i / copyCount;
-                const std::size_t sampleCount =
-                        (visual.size() + copyCount - 1 - copy) / copyCount;
-
                 const FormationParams& target = req.formations.empty()
                                                 ? adjusted
                                                 : req.formations[copy];
-
-                switch (target.type) {
-                    case FormationType::SPHERE:
-                        visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::HOLLOW_SPHERE:
-                        visual[i].targetPos = distHollowSphere(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::PLATFORM:
-                        visual[i].targetPos = distPlatform(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::WALL:
-                        visual[i].targetPos = distWall(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::CUBE:
-                        visual[i].targetPos = distCubeSurface(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::CYLINDER:
-                        visual[i].targetPos = distCylinder(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::PYRAMID:
-                        visual[i].targetPos = distPyramid(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::SPEAR:
-                        visual[i].targetPos = distSpear(sampleIndex, sampleCount, target);
-                        break;
-
-                    case FormationType::CUSTOM_SDF:
-                    default:
-                        visual[i].targetPos = distSphere(sampleIndex, sampleCount, target);
-                        break;
+                const std::size_t mine = (visual.size() + copyCount - 1 - copy) / copyCount;
+                const AssemblyPlan plan = planAssembly(target, mine);
+                for (std::size_t i = 0; i < mine; ++i)
+                {
+                    AnimatedVoxel& v = visual[copy + i * copyCount];
+                    v.targetPos = plan.targets[i % plan.targets.size()];
+                    v.size = plan.cubeSize;
                 }
-
-                visual[i].animationSpeed = (glm::pow(req.strength,2)/glm::sqrt(req.baseFormationParams.radius))*2;
-                visual[i].animationSpeed=glm::min(visual[i].animationSpeed,9.5f);
-                visual[i].animationSpeed=glm::max(visual[i].animationSpeed,7.5f);            }
+            }
         }
 
         // -------------------------------

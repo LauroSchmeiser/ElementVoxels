@@ -13,11 +13,10 @@ struct AnimatedVoxel {
     uint64_t id = 0;
     glm::vec3 currentPos;
     glm::vec3 targetPos;
-    glm::vec3 velocity;
     glm::vec3 color;
-    glm::vec3 originalVoxelPos;
-    glm::vec3 normal;
-    float animationSpeed = 3.0f;
+    uint32_t material = 0;
+    float size = 0.25f;
+    float fade = 0.15f;
     bool isAnimating = false;
     bool hasArrived = false;
 };

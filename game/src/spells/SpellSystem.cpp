@@ -10,9 +10,17 @@
 #include "../Entities/LocalMarchingCubes.h"
 #include <map>
 #include <tracy/Tracy.hpp>
+#include "ConstructBuilder.h"
+#include <unordered_map>
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
 
 namespace gl3 {
+
+    // All constructs are written to the world through this, spread over frames
+    static ConstructBuilder constructBuilder;
+    static std::vector<uint64_t> finishedCubes;            // cubes whose construct is built
+    static std::unordered_map<uint64_t, float> assembledFor;  // spell ID -> seconds complete
+    static constexpr float kConstructBudgetMs = 2.0f;   // main thread time per frame
 
     // PhysicsMeshData has no destructor, so its GL objects are freed by hand
     static void releaseMeshBuffers(PhysicsMeshData& mesh) {
@@ -158,6 +166,9 @@ namespace gl3 {
 
 
     void SpellSystem::clear() {
+        constructBuilder.clear();
+        finishedCubes.clear();
+        assembledFor.clear();
         std::lock_guard<std::mutex> lk(spellApplyMutex);
         for (auto& spell : activeSpells) releaseMeshBuffers(spell.destruct.mesh);
         activeSpells.clear();
@@ -440,10 +451,6 @@ namespace gl3 {
                 auto& voxel = r.visualVoxels[i];
                 voxel.id = nextAnimatedVoxelID++;
 
-                if (ctx.sampleNormalAtWorld) {
-                    voxel.normal = ctx.sampleNormalAtWorld(voxel.currentPos);
-                }
-
                 animatedVoxels.push_back(voxel);
                 animatedVoxelIndexMap[voxel.id] = animatedVoxels.size() - 1;
                 spells[i % count].animatedVoxelIDs.push_back(voxel.id);
@@ -470,14 +477,6 @@ namespace gl3 {
     // Spells are processed in parallel, so anchors are only queued there and built afterwards
     struct PendingAnchor { FormationParams shape; uint32_t material; };
     static std::vector<PendingAnchor> pendingAnchors;
-
-    static void queueSpellAnchor(const SpellEffect& s) {
-        if (!s.formationParams.payload) return;
-        PendingAnchor pending{s.formationParams, static_cast<uint32_t>(s.targetMaterial)};
-        pending.shape.center = s.center;
-#pragma omp critical(spellAnchor)
-        pendingAnchors.push_back(pending);
-    }
 
     static void spawnSpellAnchors(VoxelPhysicsManager* physics) {
         for (const PendingAnchor& pending : pendingAnchors) {
@@ -525,6 +524,21 @@ namespace gl3 {
             processSingleSpell(activeSpells[i], dt, kSlowSpeedThreshold, kSlowTimeToBurn, kBurnDuration);
         }
 
+        for (const uint64_t id : finishedCubes) {
+            const auto it = animatedVoxelIndexMap.find(id);
+            if (it == animatedVoxelIndexMap.end()) continue;
+            animatedVoxels[it->second].hasArrived = false;
+            animatedVoxels[it->second].fade = 1.0f;
+        }
+        finishedCubes.clear();
+
+        for (AnimatedVoxel& voxel : animatedVoxels) {
+            if (voxel.fade > 0.0f) voxel.fade -= dt / voxel.fade;
+        }
+
+        if (ctx.markChunkModified) {
+            constructBuilder.tick(ctx.chunks, ctx.markChunkModified, dt, kConstructBudgetMs);
+        }
         spawnSpellAnchors(ctx.physics);
 
         bool removedSpell = false;
@@ -682,17 +696,17 @@ namespace gl3 {
             if (voxel.isAnimating) {
                 glm::vec3 toTarget = voxel.targetPos - voxel.currentPos;
                 float distanceSq = glm::dot(toTarget, toTarget);
-                float threshold = VOXEL_SIZE * VOXEL_SIZE;
+                const float threshold = 0.0025f;
 
                 if (distanceSq < threshold) {
                     voxel.isAnimating = false;
                     voxel.hasArrived = true;
+                    voxel.currentPos = voxel.targetPos;   // exactly in place
                     newlyArrivedIDs.push_back(id);
                 } else {
                     float distance = std::sqrt(distanceSq);
                     // Same speed for every voxel: far material takes longer to arrive
                     constexpr float kVoxelFlightSpeed = 75.0f;
-                    voxel.velocity = (toTarget / distance) * kVoxelFlightSpeed;
                     voxel.currentPos += (toTarget / distance) * std::min(kVoxelFlightSpeed * dt, distance);
                 }
             } else {
@@ -726,24 +740,27 @@ namespace gl3 {
 
             float arrivalRatio = total ? (float) arrivedCount / (float) total : 1.0f;
 
-            if (s.isPhysicsEnabled) {
-                if (arrivalRatio >= 0.8f) s.geometryCreated = true;
-            } else {
-                // Static constructs grow in a few steps as their voxels arrive
-                constexpr int kStages = 1;
-                const int stage = arrivedCount >= total
-                                  ? kStages
-                                  : static_cast<int>(arrivalRatio * kStages);
-                if (stage > s.growthStage) {
-                    const float previousRatio = s.growthStage > 0
-                                                ? static_cast<float>(s.growthStage) / kStages
-                                                : -1.0f;
-                    s.growthStage = stage;
-                    queueAsyncFormationCreation(s, static_cast<float>(stage) / kStages, previousRatio);
-                }
-                if (stage >= kStages) {
-                    queueSpellAnchor(s);
-                    s.geometryCreated = true;
+            // Wait for every cube, then show the assembled shape briefly before swapping
+            constexpr float kAssembleHold = 0.25f;
+            if (arrivedCount >= total && (assembledFor[s.ID] += dt) >= kAssembleHold) {
+                assembledFor.erase(s.ID);
+                s.geometryCreated = true;
+
+                if (!s.isPhysicsEnabled) {
+                    FormationParams shape = s.formationParams;
+                    shape.center = s.center;
+                    const ConstructPaint paint{static_cast<uint8_t>(s.dominantType), s.formationColor,
+                                               static_cast<uint32_t>(s.targetMaterial), shape.fluid};
+
+                    // cubes stay until the real voxels are written
+                    const std::vector<uint64_t> cubes = s.animatedVoxelIDs;
+                    const bool hasAnchor = static_cast<bool>(shape.payload);
+                    const PendingAnchor anchor{shape, static_cast<uint32_t>(s.targetMaterial)};
+                    constructBuilder.submit(s.ID, shape, paint, true, RevealOrder::BottomUp,
+                                            [cubes, hasAnchor, anchor] {
+                        finishedCubes.insert(finishedCubes.end(), cubes.begin(), cubes.end());
+                        if (hasAnchor) pendingAnchors.push_back(anchor);
+                    });
                 }
             }
         }
@@ -800,9 +817,11 @@ namespace gl3 {
             if (stillAnimating == 0) {
                 //std::cout << "All voxels arrived. Cleaning voxel data.\n";
                 s.voxelsCleaned = true;
-
-                // Clear animated voxel IDs (they're no longer needed)
-                s.animatedVoxelIDs.clear();
+                for (const uint64_t id : s.animatedVoxelIDs) {
+                    const auto it = animatedVoxelIndexMap.find(id);
+                    if (it != animatedVoxelIndexMap.end()) animatedVoxels[it->second].fade = 0.15f;
+                }
+                forceCleanupSpellAnimatedVoxels(s);
             }
         }
     }
@@ -887,70 +906,20 @@ namespace gl3 {
             size_t idx = it->second;
             if (idx >= animatedVoxels.size()) continue;
             animatedVoxels[idx].isAnimating = false;
-            animatedVoxels[idx].hasArrived = true;
+            animatedVoxels[idx].hasArrived = false;   // released, dissolves over the mesh
+            animatedVoxels[idx].fade = 1.0f;
         }
         s.animatedVoxelIDs.clear();
     }
 
-    static FormationParams growthStageParams(FormationParams params, float ratio) {
-        const float scale = ratio * 0.7f + 0.3f;
-        switch (params.type) {
-            case FormationType::SPHERE:
-            case FormationType::HOLLOW_SPHERE:
-                params.radius *= scale;
-                break;
-            case FormationType::SPEAR:
-            case FormationType::PLATFORM:
-            case FormationType::WALL:
-            case FormationType::CUBE:
-                params.sizeX *= scale;
-                params.sizeY *= scale;
-                params.sizeZ *= scale;
-                break;
-            case FormationType::CYLINDER:
-                params.radius *= scale;
-                params.sizeY *= scale;
-                break;
-            default:
-                break;
-        }
-        return params;
-    }
-
-    void SpellSystem::queueAsyncFormationCreation(const SpellEffect &s, float arrivalRatio,
-                                                  float previousRatio) {
+    void SpellSystem::queueAsyncFormationCreation(const SpellEffect &s, float,
+                                                  float) {
         if (isShuttingDown()) return;
-        // Copy what we need
-        const glm::vec3 center = s.center;
-        const uint64_t material = s.targetMaterial;
-        const glm::vec3 color = s.formationColor;
-        const uint8_t dominantType = s.dominantType;
-
-        FormationParams baseParams = s.formationParams;
-        baseParams.center = center;
-
-        FormationParams paramsCopy = growthStageParams(baseParams, arrivalRatio);
-        const bool hasPrevious = baseParams.fluid && previousRatio >= 0.0f;
-        const FormationParams previousParams =
-                hasPrevious ? growthStageParams(baseParams, previousRatio) : baseParams;
-
-        std::weak_ptr<SpellSystem> weakSelf = shared_from_this();
-
-        WorldPlanet formation;
-        formation.worldPos = center;
-        formation.color = color;
-        formation.type = dominantType;
-        formation.radius = paramsCopy.getBoundingRadius();
-
-        if (ctx.mainThreadDispatcher) {
-            ctx.mainThreadDispatcher([weakSelf, formation, material, paramsCopy,
-                                             previousParams, hasPrevious]() mutable {
-                auto self = weakSelf.lock();
-                if (!self || self->isShuttingDown()) return;
-                self->carveFormationWithSDF(formation, material, paramsCopy,
-                                            hasPrevious ? &previousParams : nullptr);
-            });
-        }
+        FormationParams shape = s.formationParams;
+        shape.center = s.center;
+        const ConstructPaint paint{static_cast<uint8_t>(s.dominantType), s.formationColor,
+                                   static_cast<uint32_t>(s.targetMaterial), shape.fluid};
+        constructBuilder.submit(0, shape, paint, true, RevealOrder::CenterOut);
     }
 
     void SpellSystem::queueAsyncPhysicsCreation(SpellEffect &s) {
@@ -1111,7 +1080,8 @@ namespace gl3 {
         TRACY_CPU_ZONE("SpellSystem:CleanupNonAnimatingVoxels");
 
         for (size_t vi = 0; vi < animatedVoxels.size();) {
-            if (!animatedVoxels[vi].isAnimating) {
+            if (!animatedVoxels[vi].isAnimating && !animatedVoxels[vi].hasArrived &&
+                animatedVoxels[vi].fade <= 0.0f) {
                 uint64_t removedID = animatedVoxels[vi].id;
                 size_t last = animatedVoxels.size() - 1;
                 if (vi != last) {
@@ -1623,303 +1593,14 @@ namespace gl3 {
         removeFormationVoxels(spell);
     }
 
-    void SpellSystem::carveSdfInChunk(Chunk *chunk,
-                                      const glm::vec3 &chunkOrigin,
-                                      const WorldPlanet &formation,
-                                      uint64_t material,
-                                      const FormationParams &params) {
-        const float voxelSize = VOXEL_SIZE;
-        bool chunkTouched = false;
-
-        for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
-            for (int ly = 0; ly <= CHUNK_SIZE; ++ly) {
-                for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
-                    glm::vec3 worldPos = chunkOrigin + glm::vec3((float) lx, (float) ly, (float) lz) * voxelSize;
-
-                    float formationDensity = params.evaluate(worldPos);
-                    float existingDensity = chunk->voxels(lx, ly, lz).density;
-
-                    if (formationDensity > existingDensity) {
-                        chunk->voxels(lx, ly, lz).density = formationDensity;
-
-                        if (formationDensity >= -1.0f) {
-                            chunk->voxels(lx, ly, lz).type = formation.type;
-                            chunk->voxels(lx, ly, lz).color = formation.color;
-                            chunk->voxels(lx, ly, lz).material = material;
-
-                            if (formationDensity >= 0.0f) {
-                                chunkTouched = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (chunkTouched) {
-            chunk->meshDirty = true;
-        }
-    }
-
-    static void carveFluidInChunk(Chunk* chunk,
-                                  const glm::vec3& chunkOrigin,
-                                  const WorldPlanet& formation,
-                                  uint64_t material,
-                                  const FormationParams& params,
-                                  const FormationParams* previous) {
-        bool touched = false;
-        for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
-            for (int ly = 0; ly <= CHUNK_SIZE; ++ly) {
-                for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
-                    auto& voxel = chunk->voxels(lx, ly, lz);
-                    if (voxel.density >= 0.0f) continue;
-
-                    const glm::vec3 p =
-                            chunkOrigin + glm::vec3((float) lx, (float) ly, (float) lz) * VOXEL_SIZE;
-
-                    if (previous && voxel.material == material) {
-                        const float old = previous->evaluate(p);
-                        if (old >= -VOXEL_SIZE && std::abs(voxel.fluidDensity - old) < 1e-4f) {
-                            voxel.fluidDensity = -1.0f;
-                            if (voxel.type == 3) voxel.type = 0;
-                            touched = true;
-                        }
-                    }
-
-                    const float d = params.evaluate(p);
-                    if (d < -VOXEL_SIZE || d <= voxel.fluidDensity) continue;
-
-                    voxel.fluidDensity = d;
-                    voxel.color = formation.color;
-                    voxel.material = material;
-                    if (d >= 0.0f) {
-                        voxel.type = 3;
-                        voxel.density = -1.0f;
-                        touched = true;
-                    }
-                }
-            }
-        }
-
-        if (touched) {
-            chunk->hasFluid = true;
-            chunk->meshDirty = true;
-        }
-    }
-
     void SpellSystem::carveFormationWithSDF(const WorldPlanet &formation, uint64_t material,
                                             const FormationParams &params,
-                                            const FormationParams *previous) {
-        if (!ctx.chunks || !ctx.worldToChunk || !ctx.getChunkMin || !ctx.markChunkModified) return;
-        TRACY_CPU_ZONE("Carve");
-
-        glm::vec3 center = formation.worldPos;
-        float boundingRadius = params.getBoundingRadius();
-
-        int minCX = ctx.worldToChunk(center.x - boundingRadius);
-        int maxCX = ctx.worldToChunk(center.x + boundingRadius);
-        int minCY = ctx.worldToChunk(center.y - boundingRadius);
-        int maxCY = ctx.worldToChunk(center.y + boundingRadius);
-        int minCZ = ctx.worldToChunk(center.z - boundingRadius);
-        int maxCZ = ctx.worldToChunk(center.z + boundingRadius);
-
-        const float voxelSize = VOXEL_SIZE;
-        const int chunkSize = CHUNK_SIZE;
-        const float voxelSizeInv = 1.0f / voxelSize;
-
-        // Collect chunks for parallel processing
-        struct ChunkWork {
-            Chunk *chunk;
-            ChunkCoord coord;
-            glm::vec3 origin;
-        };
-        std::vector<ChunkWork> chunksToProcess;
-        chunksToProcess.reserve((maxCX - minCX + 1) * (maxCY - minCY + 1) * (maxCZ - minCZ + 1));
-
-        for (int cx = minCX; cx <= maxCX; ++cx) {
-            for (int cy = minCY; cy <= maxCY; ++cy) {
-                for (int cz = minCZ; cz <= maxCZ; ++cz) {
-                    ChunkCoord coord{cx, cy, cz};
-                    Chunk *chunk = ctx.chunks->getOrCreateChunk(coord);
-                    if (!chunk || !chunk->voxelData) continue;
-
-                    glm::vec3 chunkOrigin = ctx.getChunkMin(coord);
-                    chunksToProcess.push_back({chunk, coord, chunkOrigin});
-                }
-            }
-        }
-
-        // Process based on formation type
-        if (params.fluid) {
-#pragma omp parallel for schedule(dynamic)
-            for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
-                auto &work = chunksToProcess[i];
-                carveFluidInChunk(work.chunk, work.origin, formation, material, params, previous);
-            }
-        } else if (params.type == FormationType::SPHERE) {
-#pragma omp parallel for schedule(dynamic)
-            for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
-                auto &work = chunksToProcess[i];
-                carveSphereInChunk(work.chunk, work.origin, center, params.radius,
-                                   formation, material);
-            }
-        } else if (params.type == FormationType::CUBE) {
-            glm::vec3 halfSize(params.sizeX * 0.5f, params.sizeY * 0.5f, params.sizeZ * 0.5f);
-            glm::vec3 minBounds = center - halfSize;
-            glm::vec3 maxBounds = center + halfSize;
-
-#pragma omp parallel for schedule(dynamic)
-            for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
-                auto &work = chunksToProcess[i];
-                carveBoxInChunk(work.chunk, work.origin, minBounds, maxBounds,
-                                formation, material);
-            }
-        } else {
-#pragma omp parallel for schedule(dynamic)
-            for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
-                auto &work = chunksToProcess[i];
-                carveSdfInChunk(work.chunk, work.origin, formation, material, params);
-            }
-        }
-
-        // Mark chunks dirty on main thread
-        for (auto &work: chunksToProcess) {
-            if (work.chunk->meshDirty) {
-                work.chunk->lightingDirty = true;
-                if (ctx.markChunkModified) {
-                    ctx.markChunkModified(work.coord);
-                }
-            }
-        }
-    }
-
-// Optimized sphere carving
-    void SpellSystem::carveSphereInChunk(Chunk *chunk, const glm::vec3 &chunkOrigin,
-                                         const glm::vec3 &center, float radius,
-                                         const WorldPlanet &formation, uint64_t material) {
-        const float voxelSize = VOXEL_SIZE;
-        const int chunkSize = CHUNK_SIZE;
-        const float radiusSq = radius * radius;
-
-        // Transform chunk origin to local space
-        glm::vec3 localOrigin = chunkOrigin - center;
-
-        // Pre-calculate bounds in local space
-        int minX = std::max(0, (int) ((-radius - localOrigin.x) / voxelSize));
-        int maxX = std::min(chunkSize, (int) ((radius - localOrigin.x) / voxelSize) + 1);
-        int minY = std::max(0, (int) ((-radius - localOrigin.y) / voxelSize));
-        int maxY = std::min(chunkSize, (int) ((radius - localOrigin.y) / voxelSize) + 1);
-        int minZ = std::max(0, (int) ((-radius - localOrigin.z) / voxelSize));
-        int maxZ = std::min(chunkSize, (int) ((radius - localOrigin.z) / voxelSize) + 1);
-
-        bool chunkTouched = false;
-
-        // Fast sphere carving with bounds checking
-        for (int lz = minZ; lz <= maxZ; ++lz) {
-            float z = localOrigin.z + (float) lz * voxelSize;
-            float zSq = z * z;
-
-            for (int ly = minY; ly <= maxY; ++ly) {
-                float y = localOrigin.y + (float) ly * voxelSize;
-                float ySq = y * y;
-                float yzSq = ySq + zSq;
-                if (yzSq > radiusSq) continue;
-
-                for (int lx = minX; lx <= maxX; ++lx) {
-                    float x = localOrigin.x + (float) lx * voxelSize;
-                    float distSq = yzSq + x * x;
-
-                    if (distSq <= radiusSq) {
-                        // Calculate density (falloff from center)
-                        float density = 1.0f - std::sqrt(distSq) / radius;
-                        // Optional: add some noise for natural look
-                        // density = std::max(0.0f, std::min(1.0f, density));
-
-                        auto &voxel = chunk->voxels(lx, ly, lz);
-                        if (density > voxel.density) {
-                            voxel.density = density;
-                            voxel.type = formation.type;
-                            voxel.color = formation.color;
-                            voxel.material = material;
-                            chunkTouched = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (chunkTouched) {
-            chunk->meshDirty = true;
-        }
-    }
-
-// Optimized box carving
-    void SpellSystem::carveBoxInChunk(Chunk *chunk, const glm::vec3 &chunkOrigin,
-                                      const glm::vec3 &minBounds, const glm::vec3 &maxBounds,
-                                      const WorldPlanet &formation, uint64_t material) {
-        const float voxelSize = VOXEL_SIZE;
-        const int chunkSize = CHUNK_SIZE;
-
-        // Calculate chunk-local bounds
-        int minX = std::max(0, (int) ((minBounds.x - chunkOrigin.x) / voxelSize));
-        int maxX = std::min(chunkSize, (int) ((maxBounds.x - chunkOrigin.x) / voxelSize) + 1);
-        int minY = std::max(0, (int) ((minBounds.y - chunkOrigin.y) / voxelSize));
-        int maxY = std::min(chunkSize, (int) ((maxBounds.y - chunkOrigin.y) / voxelSize) + 1);
-        int minZ = std::max(0, (int) ((minBounds.z - chunkOrigin.z) / voxelSize));
-        int maxZ = std::min(chunkSize, (int) ((maxBounds.z - chunkOrigin.z) / voxelSize) + 1);
-
-        // Early out if box doesn't intersect this chunk
-        if (minX > maxX || minY > maxY || minZ > maxZ) return;
-
-        bool chunkTouched = false;
-
-        // Calculate center for distance-based density (optional)
-        glm::vec3 boxCenter = (minBounds + maxBounds) * 0.5f;
-        glm::vec3 halfSize = (maxBounds - minBounds) * 0.5f;
-
-        for (int lz = minZ; lz <= maxZ; ++lz) {
-            float worldZ = chunkOrigin.z + (float) lz * voxelSize;
-            if (worldZ < minBounds.z || worldZ > maxBounds.z) continue;
-
-            for (int ly = minY; ly <= maxY; ++ly) {
-                float worldY = chunkOrigin.y + (float) ly * voxelSize;
-                if (worldY < minBounds.y || worldY > maxBounds.y) continue;
-
-                for (int lx = minX; lx <= maxX; ++lx) {
-                    float worldX = chunkOrigin.x + (float) lx * voxelSize;
-                    if (worldX < minBounds.x || worldX > maxBounds.x) continue;
-
-                    // Calculate density based on distance to box surface
-                    glm::vec3 pos(worldX, worldY, worldZ);
-                    glm::vec3 distToCenter = pos - boxCenter;
-                    glm::vec3 distToEdge = glm::abs(distToCenter) - halfSize;
-
-                    float maxDistToEdge = std::max({distToEdge.x, distToEdge.y, distToEdge.z});
-                    float density;
-
-                    if (maxDistToEdge <= 0) {
-                        // Inside box: solid density
-                        density = 1.0f;
-                    } else {
-                        // Outside box: falloff
-                        density = std::max(0.0f, 1.0f - (maxDistToEdge / (voxelSize * 2.0f)));
-                    }
-
-                    auto &voxel = chunk->voxels(lx, ly, lz);
-                    if (density > voxel.density) {
-                        voxel.density = density;
-                        voxel.type = formation.type;
-                        voxel.color = formation.color;
-                        voxel.material = material;
-                        chunkTouched = true;
-                    }
-                }
-            }
-        }
-
-        if (chunkTouched) {
-            chunk->meshDirty = true;
-        }
+                                            const FormationParams *) {
+        FormationParams shape = params;
+        shape.center = formation.worldPos;
+        const ConstructPaint paint{static_cast<uint8_t>(formation.type), formation.color,
+                                   static_cast<uint32_t>(material), shape.fluid};
+        constructBuilder.submit(0, shape, paint, true, RevealOrder::CenterOut);
     }
 
     void SpellSystem::createSpellFormation(

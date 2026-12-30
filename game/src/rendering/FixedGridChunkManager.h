@@ -631,7 +631,7 @@ namespace gl3 {
     private:
         int R = 0;
         int dim = 0;
-        int MAX_CALC_PER_FRAME = 75;
+        int MAX_CALC_PER_FRAME = 35;
 
         std::unordered_map<ChunkCoord, std::unique_ptr<Chunk>, ChunkCoordHash> chunks;
 

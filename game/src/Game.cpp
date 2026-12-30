@@ -5237,152 +5237,115 @@ bool Game::shouldKeepChunkResident(
     void Game::renderAnimatedVoxels() {
         TRACY_CPU_ZONE("Game::renderAnimatedVoxels");
         TRACY_GPU_ZONE("AnimatedVoxels");
-        if (spellSystem->animated().empty()) return;
 
-        std::vector<const AnimatedVoxel*> instances;
-        instances.reserve( spellSystem->animated().size());
+        struct Instance {
+            glm::vec4 posSize;         // xyz centre, w edge length
+            glm::vec4 colorMaterial;   // rgb spell colour, a spell material
+            glm::vec2 slotOpacity;     // chunk light slot, opacity
+        };
+        static std::vector<Instance> instances;   // keeps its memory between frames
+        instances.clear();
+
+        // Cubes take the lights of the chunk they end up in, like the real voxels
+        const float chunkWorld = CHUNK_SIZE * VOXEL_SIZE;
+        glm::ivec3 cachedCoord(INT32_MAX);
+        float cachedSlot = 0.0f;
+
         for (const auto &v : spellSystem->animated()) {
-            if (v.isAnimating || v.hasArrived) instances.push_back(&v);
-        }
-        int instanceCount = (int)instances.size();
-        if (instanceCount == 0) return;
+            const bool fading = !v.isAnimating && !v.hasArrived;
+            if (fading && v.fade <= 0.0f) continue;
 
-        static Shader instancedShader(resolveAssetPath("shaders/voxel_anim.vert"),
-                                      resolveAssetPath("shaders/voxel.frag"));
-        instancedShader.use();
-
-        float aspect = (windowHeight == 0) ? (float) windowWidth / 1.0f : (float) windowWidth / (float) windowHeight;
-        glm::vec3 velocity = characterController->getVelocity();
-        float speed = glm::sqrt(velocity.x*velocity.x+velocity.y*velocity.y+velocity.z*velocity.z);
-        glm::mat4 projection = glm::perspective(glm::radians((45.0f*(1+(smoothedFovSpeed/(characterController->settings.terminalVelocity/4))))*settings.fov), aspect, nearPlane, farPlane);
-        glm::vec3 camUp = getCameraUp();
-        glm::mat4 view = glm::lookAt(cameraPos, cameraPos + getCameraFront(), camUp);
-        glm::mat4 pv = projection * view;
-
-        instancedShader.setMatrix("pv", pv);
-        instancedShader.setVec3("viewPos", cameraPos);
-        instancedShader.setVec3("ambientColor", glm::vec3(0.85f));
-
-        std::vector<float> posScaleData; posScaleData.reserve(instanceCount * 4);
-        std::vector<float> colorData;    colorData.reserve(instanceCount * 3);
-        std::vector<float> normalData;   normalData.reserve(instanceCount * 3);
-
-        for (int i = 0; i < instanceCount; ++i) {
-            const AnimatedVoxel* v = instances[i];
-
-            float pulse = 1.0f;
-            if (v->hasArrived) {
-                pulse = 1.0f + 0.08f * std::sin(glfwGetTime() * 3.0f);
-            } else {
-                pulse = 1.0f + 0.16f * std::sin(glfwGetTime() * 8.0f + v->currentPos.x);
+            const glm::ivec3 coord(glm::floor(v.targetPos / chunkWorld));
+            if (coord != cachedCoord) {
+                cachedCoord = coord;
+                const auto* chunk = chunkManager->getChunk(ChunkCoord{coord.x, coord.y, coord.z});
+                cachedSlot = chunk ? static_cast<float>(chunk->gpuSlot) : 0.0f;
             }
 
-            float halfSize = (VOXEL_SIZE * 2.0f) * pulse;
-
-            posScaleData.push_back(v->currentPos.x);
-            posScaleData.push_back(v->currentPos.y);
-            posScaleData.push_back(v->currentPos.z);
-            posScaleData.push_back(halfSize);
-
-
-            colorData.push_back(v->color.r);
-            colorData.push_back(v->color.g);
-            colorData.push_back(v->color.b);
-
-            glm::vec3 n = v->normal;
-            normalData.push_back(n.x);
-            normalData.push_back(n.y);
-            normalData.push_back(n.z);
+            // full size once in place, shrinking slightly while it dissolves
+            const float edge = v.size * (v.isAnimating ? 0.65f : fading ? 0.85f + 0.15f * v.fade : 1.0f);
+            instances.push_back({glm::vec4(v.currentPos, edge),
+                                 glm::vec4(v.color, static_cast<float>(v.material)),
+                                 glm::vec2(cachedSlot, fading ? v.fade : 1.0f)});
         }
+        if (instances.empty()) return;
 
-        static GLuint cubeVAO = 0, cubeVBO = 0, cubeEBO = 0;
-        static GLuint instPosScaleVBO = 0, instColorVBO = 0, instNormalVBO = 0;
-        if (cubeVAO == 0) {
-            // cube vertices (centered unit-cube)
-            float vertices[] = {
-                    -0.5f, -0.5f,  0.5f,
-                    0.5f, -0.5f,  0.5f,
-                    0.5f,  0.5f,  0.5f,
-                    -0.5f,  0.5f,  0.5f,
-                    -0.5f, -0.5f, -0.5f,
-                    0.5f, -0.5f, -0.5f,
-                    0.5f,  0.5f, -0.5f,
-                    -0.5f,  0.5f, -0.5f
+        static Shader shader(resolveAssetPath("shaders/voxel_anim.vert"),
+                             resolveAssetPath("shaders/voxel_anim.frag"));
+        static GLuint vao = 0, cubeVBO = 0, cubeEBO = 0, instanceVBO = 0;
+        if (vao == 0) {
+            const float vertices[] = {
+                    -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,   -0.5f,  0.5f,  0.5f,
+                    -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,   -0.5f,  0.5f, -0.5f
             };
-            unsigned int indices[] = {
-                    0,1,2, 2,3,0,
-                    4,5,6, 6,7,4,
-                    4,0,3, 3,7,4,
-                    1,5,6, 6,2,1,
-                    3,2,6, 6,7,3,
-                    4,5,1, 1,0,4
+            const unsigned int indices[] = {
+                    0,1,2, 2,3,0,   4,5,6, 6,7,4,   4,0,3, 3,7,4,
+                    1,5,6, 6,2,1,   3,2,6, 6,7,3,   4,5,1, 1,0,4
             };
 
-            glGenVertexArrays(1, &cubeVAO);
-            glBindVertexArray(cubeVAO);
+            glGenVertexArrays(1, &vao);
+            glBindVertexArray(vao);
 
             glGenBuffers(1, &cubeVBO);
             glBindBuffer(GL_ARRAY_BUFFER, cubeVBO);
             glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
 
             glGenBuffers(1, &cubeEBO);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cubeEBO);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
 
-            // per-vertex aPos (location 0)
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-
-            // instance buffers
-            glGenBuffers(1, &instNormalVBO);
-            glBindBuffer(GL_ARRAY_BUFFER, instNormalVBO);
-            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
+            glGenBuffers(1, &instanceVBO);
+            glBindBuffer(GL_ARRAY_BUFFER, instanceVBO);
             glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), nullptr);
             glVertexAttribDivisor(1, 1);
-
-            glGenBuffers(1, &instColorVBO);
-            glBindBuffer(GL_ARRAY_BUFFER, instColorVBO);
-            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
             glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
+                                  reinterpret_cast<void*>(sizeof(glm::vec4)));
             glVertexAttribDivisor(2, 1);
-
-            glGenBuffers(1, &instPosScaleVBO);
-            glBindBuffer(GL_ARRAY_BUFFER, instPosScaleVBO);
-            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
             glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Instance),
+                                  reinterpret_cast<void*>(2 * sizeof(glm::vec4)));
             glVertexAttribDivisor(3, 1);
 
             glBindVertexArray(0);
         }
 
-        // Upload instance buffers
-        glBindBuffer(GL_ARRAY_BUFFER, instPosScaleVBO);
-        glBufferData(GL_ARRAY_BUFFER, posScaleData.size() * sizeof(float), posScaleData.data(), GL_DYNAMIC_DRAW);
-
-        glBindBuffer(GL_ARRAY_BUFFER, instColorVBO);
-        glBufferData(GL_ARRAY_BUFFER, colorData.size() * sizeof(float), colorData.data(), GL_DYNAMIC_DRAW);
-
-        glBindBuffer(GL_ARRAY_BUFFER, instNormalVBO);
-        glBufferData(GL_ARRAY_BUFFER, normalData.size() * sizeof(float), normalData.data(), GL_DYNAMIC_DRAW);
-
+        glBindBuffer(GL_ARRAY_BUFFER, instanceVBO);
+        glBufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(Instance), instances.data(), GL_STREAM_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-        // Render instanced cubes with voxel lighting
+        const float aspect = windowHeight == 0 ? (float) windowWidth : (float) windowWidth / (float) windowHeight;
+        const float fov = 45.0f * (1.0f + smoothedFovSpeed /
+                                          (characterController->settings.terminalVelocity / 4.0f)) * settings.fov;
+        const glm::mat4 pv = glm::perspective(glm::radians(fov), aspect, nearPlane, farPlane) *
+                             glm::lookAt(cameraPos, cameraPos + getCameraFront(), getCameraUp());
+
+        shader.use();
+        shader.setMatrix("pv", pv);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, materialAlbedoArrayTexId);
+        shader.setInt("uAlbedoArray", 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, materialAOArrayTexId);
+        shader.setInt("uAOArray", 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, chunkRenderer->ssboLights);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, chunkRenderer->ssboChunkLightIdx);
+        shader.setVec3("viewPos", cameraPos);
+        shader.setFloatArray("uUVScale", uvScale.data(), 64);
+        shader.setFloat("uGamma", settings.gamma);
+        shader.setFloat("uBrightness", settings.brightness);
+
         glEnable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-        instancedShader.use();
-        glBindVertexArray(cubeVAO);
-        glDrawElementsInstanced(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0, instanceCount);
+        glDisable(GL_BLEND);   // the cubes are opaque
+        glBindVertexArray(vao);
+        glDrawElementsInstanced(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr,
+                                static_cast<GLsizei>(instances.size()));
         glBindVertexArray(0);
-
-        glDisable(GL_BLEND);
     }
-
 
     void Game::renderPhysicsFormations() {
         TRACY_CPU_ZONE("Game::renderPhysicsFormations");
