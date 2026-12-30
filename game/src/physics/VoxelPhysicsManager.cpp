@@ -582,17 +582,19 @@ namespace gl3 {
             }
 
             body->prevPosition = body->position;
-            glm::vec3 delta = body->velocity * dt;
+            const float stepScale = body->fluidSlowed ? 0.5f : 1.0f;
+            body->fluidSlowed = false;
+            glm::vec3 delta = body->velocity * dt * stepScale;
             float totalDist = glm::length(delta);
 
             if (totalDist > 1e-6f) {
                 glm::vec3 dir = delta / totalDist;
 
-                glm::vec3 delta    = body->velocity * dt;
-                float totalDist    = glm::length(delta);
+                delta    = body->velocity * dt * stepScale;
+                totalDist    = glm::length(delta);
 
                 if (totalDist > 1e-6f) {
-                    glm::vec3 dir = delta / totalDist;
+                    dir = delta / totalDist;
 
                     TRACY_CPU_ZONE("VoxelPhysics::Steps");
 
@@ -643,11 +645,20 @@ namespace gl3 {
 
                             float impactSpeed = glm::length(body->velocity);
                             glm::vec3 contactPoint = body->position - n * body->radius;
+                            if (body->fluid && glm::dot(body->velocity, n) >= 0.0f) continue;
                             registerContact(chunkManager, *body, contactPoint, n, true);
 
                             if (voxelCollisionCallback && impactSpeed > 1.0f * VOXEL_SIZE && body->impactVfxCooldown <= 0.0f) {
                                 body->impactVfxCooldown = impactVfxBaseCooldown;
                                 voxelCollisionCallback(body, contactPoint, n, impactSpeed);
+                            }
+
+                            if (body->fluid) {
+                                body->stuck = true;
+                                body->velocity = glm::vec3(0.0f);
+                                body->angularVelocity = glm::vec3(0.0f);
+                                hit = true;
+                                break;
                             }
 
                             if (body->material == 9) {
@@ -791,6 +802,7 @@ namespace gl3 {
                     bodyA->multicastGroup == bodyB->multicastGroup &&
                     (bodyA->groupCollisionGrace > 0.0f || bodyB->groupCollisionGrace > 0.0f)) continue;
 
+                if (bodyA->fluid && bodyB->fluid) continue;
                 float maxDist = bodyA->radius + bodyB->radius;
                 glm::vec3 delta = bodyB->position - bodyA->position;
                 float distSq = glm::dot(delta, delta);
@@ -809,6 +821,8 @@ namespace gl3 {
                         registerContact(chunkManager, *bodyB, contactPoint, normal, false);
                     }
 
+                    if (bodyA->fluid) bodyB->fluidSlowed = true;
+                    if (bodyB->fluid) bodyA->fluidSlowed = true;
                     bool doResolve = true;
                     if (bodyBodyPreSolveCallback) {
                         doResolve = bodyBodyPreSolveCallback(bodyA, bodyB, contactPoint, normal, impactSpeed);
@@ -989,12 +1003,16 @@ namespace gl3 {
     ) {
         TRACY_CPU_ZONE("VoxelPhysics::Resolve Body-Body Collisions");
 
+        const bool soft = bodyA.fluid || bodyB.fluid;
+
         float totalMass = bodyA.mass + bodyB.mass;
         float massRatioA = bodyB.mass / totalMass;
         float massRatioB = bodyA.mass / totalMass;
 
-        bodyA.position -= normal * penetration * massRatioA;
-        bodyB.position += normal * penetration * massRatioB;
+        if (!soft) {
+            bodyA.position -= normal * penetration * massRatioA;
+            bodyB.position += normal * penetration * massRatioB;
+        }
 
         glm::vec3 relativeVel = bodyB.velocity - bodyA.velocity;
         float velAlongNormal = glm::dot(relativeVel, normal);
@@ -1007,13 +1025,14 @@ namespace gl3 {
 
         float j = -(1.0f + restitution) * velAlongNormal;
         j /= (1.0f / bodyA.mass + 1.0f / bodyB.mass);
+        if (soft) j = 0.0f;
 
         glm::vec3 impulse = j * normal;
         bodyA.velocity -= impulse / bodyA.mass;
         bodyB.velocity += impulse / bodyB.mass;
 
         glm::vec3 tangent = relativeVel - normal * velAlongNormal;
-        if (glm::length(tangent) > 0.001f) {
+        if (!soft && glm::length(tangent) > 0.001f) {
             tangent = glm::normalize(tangent);
 
             float friction = (bodyA.friction + bodyB.friction) * 0.5f;

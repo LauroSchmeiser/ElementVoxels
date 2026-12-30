@@ -42,6 +42,66 @@ namespace gl3 {
                              c.z * CHUNK_SIZE * VOXEL_SIZE);
         }
 
+        static std::vector<ChunkCoord> removeVoxels(FixedGridChunkManager* mgr,
+                                                    const std::vector<Stamp>& stamps)
+        {
+            std::vector<ChunkCoord> changed;
+            if (!mgr) return changed;
+            robin_hood::unordered_map<CellKey, Chunk*, CellKeyHash> touched;
+
+            auto forEachCopy = [&](const glm::ivec3& g, auto&& fn) {
+                glm::ivec3 first, last;
+                for (int a = 0; a < 3; ++a) {
+                    last[a] = (int)std::floor((float)g[a] / CHUNK_SIZE);
+                    first[a] = g[a] == last[a] * CHUNK_SIZE ? last[a] - 1 : last[a];
+                }
+                for (int cx = first.x; cx <= last.x; ++cx)
+                    for (int cy = first.y; cy <= last.y; ++cy)
+                        for (int cz = first.z; cz <= last.z; ++cz) {
+                            Chunk* chunk = mgr->getChunk(ChunkCoord{cx, cy, cz});
+                            if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+                            Voxel& v = chunk->voxels(g.x - cx * CHUNK_SIZE,
+                                                     g.y - cy * CHUNK_SIZE,
+                                                     g.z - cz * CHUNK_SIZE);
+                            if (fn(v)) touched[CellKey{cx, cy, cz}] = chunk;
+                        }
+            };
+
+            auto gridOf = [](const glm::vec3& p) {
+                return glm::ivec3(glm::round(p / VOXEL_SIZE));
+            };
+
+            for (const Stamp& s : stamps) {
+                forEachCopy(gridOf(s.center), [](Voxel& v) {
+                    v.density = -1.0f;
+                    v.fluidDensity = -1.0f;
+                    v.type = 0;
+                    return true;
+                });
+            }
+
+            const glm::ivec3 sides[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+            for (const Stamp& s : stamps) {
+                for (const glm::ivec3& side : sides) {
+                    forEachCopy(gridOf(s.center) + side, [](Voxel& v) {
+                        if (v.density <= 1.0f) return false;
+                        v.density = 1.0f;
+                        return true;
+                    });
+                }
+            }
+
+            changed.reserve(touched.size());
+            for (const auto& entry : touched) {
+                Chunk* chunk = entry.second;
+                chunk->meshDirty = true;
+                chunk->lightingDirty = true;
+                chunk->updateTypeFlags();
+                changed.push_back(ChunkCoord{entry.first.x, entry.first.y, entry.first.z});
+            }
+            return changed;
+        }
+
         static void apply(FixedGridChunkManager* mgr,
                           const std::vector<Stamp>& stamps,
                           float densityThreshold = -0.5f)

@@ -50,6 +50,7 @@ struct FormationParams {
     float pierceMultiplier = 1.0f;
     std::shared_ptr<const SpellPayload> payload;   // trigger + effect, may be null
     bool childCast = false;                        // spawned by a trigger
+    bool fluid = false;
 
     SDFFunction customSDF = nullptr;
     void *customUserData = nullptr; // Optional user data

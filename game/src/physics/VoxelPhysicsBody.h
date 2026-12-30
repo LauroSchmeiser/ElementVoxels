@@ -57,6 +57,9 @@ namespace gl3 {
     float impactVfxCooldown = 0.0f;
     bool inFluid = false;
 
+    bool fluid = false;
+    bool fluidSlowed = false;
+
     bool useAxisProbes = false;
     glm::vec3 probeAxis = glm::vec3(0, 0, 1);
     float probeLength = 0.0f;

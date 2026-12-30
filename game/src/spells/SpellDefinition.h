@@ -125,10 +125,13 @@ namespace gl3 {
                 static_cast<int>(limited * std::clamp(costScale, 0.05f, 1.0f)));
     }
 
+    constexpr float kFluidCostFraction = 1.0f / 3.0f;
+
     // Cost of one cast. A capped spear still pays for its extra hardness and pierce.
     inline int spellVoxelCost(const FormationParams& form, float costScale) {
         const int base = spellVoxelLimit(form.getBoundingRadius(), costScale);
-        return std::min(4000, static_cast<int>(base * std::sqrt(form.pierceMultiplier)));
+        const int cost = std::min(4000, static_cast<int>(base * std::sqrt(form.pierceMultiplier)));
+        return form.fluid ? std::max(4, static_cast<int>(cost * kFluidCostFraction)) : cost;
     }
 
     inline void clampFormationSize(FormationParams& form) {
@@ -410,6 +413,7 @@ namespace gl3 {
 
         clampFormationSize(result.formation);
 
+        result.formation.fluid = definition.state == SpellState::Fluid;
         result.copies = definition.pattern == SpellPattern::Multicast
                         ? std::clamp(definition.copies, 2, 5) : 1;
         result.mirror = definition.mirror;

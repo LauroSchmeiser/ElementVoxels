@@ -96,7 +96,8 @@ namespace gl3 {
         bool isSpellTooSlowNow(const SpellEffect& s, float speedThreshold);
         float burn01(float t, float duration);
         void carveFormationWithSDF(const WorldPlanet& formation, uint64_t material,
-                                   const FormationParams& params);
+                                   const FormationParams& params,
+                                   const FormationParams* previous = nullptr);
         void removeFormationVoxels(SpellEffect& spell);
         void rebuildDestructibleMeshIfNeeded(DestructibleObject& destruct);
         void initSpellDestructibleVolume(SpellEffect& spell);
@@ -192,8 +193,8 @@ namespace gl3 {
 
         void queueAsyncPhysicsCreation(SpellEffect &s);
 
-        void queueAsyncFormationCreation(const SpellEffect &s, float arrivalRatio);
-
+        void queueAsyncFormationCreation(const SpellEffect &s, float arrivalRatio,
+                                         float previousRatio = -1.0f);
         std::vector<SpellEffect> pendingPhysicsResults;
         std::mutex physicsResultMutex;
 

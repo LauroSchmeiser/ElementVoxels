@@ -2801,7 +2801,7 @@ namespace gl3 {
                                 float impactSpeed)
     {
         if (!body) return;
-        if(body->material==9u)
+        if(body->material==9u || body->fluid)
         {
             return;
         }
@@ -5453,7 +5453,7 @@ bool Game::shouldKeepChunkResident(
             VoxelPhysicsBody* body =
                     voxelPhysics->getBodyById(spell.physicsBodyId);
 
-            if (body == nullptr || !body->active || body->renderMesh == nullptr) {
+            if (body == nullptr || !body->active || body->fluid || body->renderMesh == nullptr) {
                 continue;
             }
 
@@ -6222,6 +6222,44 @@ bool Game::shouldKeepChunkResident(
         glBindVertexArray(chunkRenderer->globalFluidVAO);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, chunkRenderer->fluidIndirectBuffer);
 
+        auto drawFluidBodies = [&]() {
+            bool drawn = false;
+            for (const auto& spell : spellSystem->spells()) {
+                if (!spell.isPhysicsEnabled || spell.physicsBodyId == 0) continue;
+
+                const VoxelPhysicsBody* body = voxelPhysics->getBodyById(spell.physicsBodyId);
+                if (!body || !body->active || !body->fluid || !body->renderMesh) continue;
+
+                const PhysicsMeshData& mesh = *body->renderMesh;
+                if (!mesh.isValid || mesh.vertexCount <= 0) continue;
+
+                const glm::mat4 model = glm::translate(glm::mat4(1.0f), body->position) *
+                                        glm::mat4_cast(body->orientation);
+                fluidShader->setMatrix("model", model);
+                fluidShader->setMatrix("mvp", pv * model);
+
+                const Chunk* chunk = chunkManager->getChunk(ChunkCoord{
+                        worldToChunk(body->position.x),
+                        worldToChunk(body->position.y),
+                        worldToChunk(body->position.z)});
+                fluidShader->setUInt("uLightChunkSlot", chunk ? chunk->gpuSlot : 0u);
+                fluidShader->setFloat("uTerrainVisibility", 1.0f);
+                fluidShader->setInt("uLodMode", 0);
+                fluidShader->setFloat("uLodFade", 0.0f);
+
+                glBindVertexArray(mesh.vao);
+                glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(mesh.vertexCount));
+                drawn = true;
+            }
+
+            if (drawn) {
+                fluidShader->setMatrix("model", glm::mat4(1.0f));
+                fluidShader->setMatrix("mvp", pv);
+                glBindVertexArray(chunkRenderer->globalFluidVAO);
+            }
+        };
+
+
         auto drawFluidChunks = [&]() {
             for (const Chunk* chunk : visibleSlots) {
                 if (!chunk->hasFluid) continue;
@@ -6262,11 +6300,15 @@ bool Game::shouldKeepChunkResident(
         };
 
         drawFluidChunks();
+        glDisable(GL_CULL_FACE);
+        drawFluidBodies();
+        glEnable(GL_CULL_FACE);
 
         fluidShader->setInt("uPass", 1);
         glCullFace(GL_FRONT);
 
         drawFluidChunks();
+        drawFluidBodies();
 
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glBindVertexArray(0);
@@ -7637,6 +7679,8 @@ bool Game::shouldKeepChunkResident(
 
         if (!other && !rule.collideWorld) { d.ignoreCollision = true; return d; }
         if ( other && !rule.collideBodies) { d.ignoreCollision = true; return d; }
+
+        if (self.fluid || (other && other->fluid)) return d;
 
         switch (rule.mode) {
             case MaterialCollisionMode::StickOnWorld:

@@ -250,6 +250,7 @@ namespace gl3 {
         {
             ZoneScopedN("SpellCastAsync::runJob::ScanCandidates");
 
+            std::unordered_set<int64_t> seen;
             for (const auto& cs : req.chunks)
             {
                 const glm::vec3 chunkMin = cs.chunkMinWorld;
@@ -284,6 +285,7 @@ namespace gl3 {
                             float d2 = glm::dot(diff, diff);
                             if (d2 > radiusSq) continue;
                             if (jobExclusions.count(voxelKey(worldPos))) continue;
+                            if (!seen.insert(voxelKey(worldPos)).second) continue;
 
                             candidates.push_back({
                                                          worldPos,
@@ -509,26 +511,15 @@ namespace gl3 {
             stamps.reserve(visual.size());
             touched.reserve(visual.size());
 
-            // One crater stamp covers its neighbours. Past 500 voxels, use one per
-            // 2x2x2 block to keep the main thread cheap.
-            std::unordered_set<int64_t> stampedBlocks;
-            for (std::size_t i = 0; i < candidates.size(); ++i)
+            for (const auto& c : candidates)
             {
-                const auto& c = candidates[i];
                 jobConsumed.push_back(voxelKey(c.worldPos));
                 touched.push_back(c.chunkCoord);
 
-                const glm::vec3 block = glm::floor(c.worldPos / (2.0f * VOXEL_SIZE));
-                const bool fresh = stampedBlocks.insert(voxelKey(block * VOXEL_SIZE)).second;
-                if (i >= 500 && !fresh) continue;
-
                 CraterStampBatch::Stamp s;
                 s.center = c.worldPos;
-                s.radius = 2.0f * VOXEL_SIZE;
-                s.depth  = 5.5f;
-                s.allowedTypeMask = req.allowedTypeMask;
-                s.filterMaterial = req.preserveFormation;
-                s.material = static_cast<uint32_t>(*resolvedMaterial);
+                s.radius = VOXEL_SIZE;
+                s.depth  = 0.0f;
                 stamps.push_back(s);
             }
 

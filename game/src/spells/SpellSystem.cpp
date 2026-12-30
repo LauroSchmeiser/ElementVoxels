@@ -29,7 +29,8 @@ namespace gl3 {
                                      const FormationParams& form)
     {
         body.payload = form.payload;
-        if (form.type != FormationType::SPEAR) return;
+        body.fluid = form.fluid;
+        if (form.type != FormationType::SPEAR || form.fluid) return;
         // hardness * distance: stone (4.0) = 0.75 spear lengths, earth (1.5) = 2 lengths
         body.penetrationEnergy = 3.0f * form.sizeZ * form.pierceMultiplier;
         physics.configureAxisProbes(body, form.normal, form.sizeZ, form.sizeX * 0.5f);
@@ -363,8 +364,9 @@ namespace gl3 {
             }
 
             // 2) Mark touched chunks dirty
+            const auto changed = CraterStampBatch::removeVoxels(ctx.chunks, r.craterStamps);
             if (ctx.markChunkModified) {
-                for (const auto &c: r.touchedChunks) ctx.markChunkModified(c);
+                for (const auto &c: changed) ctx.markChunkModified(c);
             }
 
             // 3) Spawn animated voxels + spell (assign IDs on main thread)
@@ -691,8 +693,11 @@ namespace gl3 {
                                   ? kStages
                                   : static_cast<int>(arrivalRatio * kStages);
                 if (stage > s.growthStage) {
+                    const float previousRatio = s.growthStage > 0
+                                                ? static_cast<float>(s.growthStage) / kStages
+                                                : -1.0f;
                     s.growthStage = stage;
-                    queueAsyncFormationCreation(s, static_cast<float>(stage) / kStages);
+                    queueAsyncFormationCreation(s, static_cast<float>(stage) / kStages, previousRatio);
                 }
                 if (stage >= kStages) {
                     queueSpellAnchor(s);
@@ -845,7 +850,33 @@ namespace gl3 {
         s.animatedVoxelIDs.clear();
     }
 
-    void SpellSystem::queueAsyncFormationCreation(const SpellEffect &s, float arrivalRatio) {
+    static FormationParams growthStageParams(FormationParams params, float ratio) {
+        const float scale = ratio * 0.7f + 0.3f;
+        switch (params.type) {
+            case FormationType::SPHERE:
+            case FormationType::HOLLOW_SPHERE:
+                params.radius *= scale;
+                break;
+            case FormationType::SPEAR:
+            case FormationType::PLATFORM:
+            case FormationType::WALL:
+            case FormationType::CUBE:
+                params.sizeX *= scale;
+                params.sizeY *= scale;
+                params.sizeZ *= scale;
+                break;
+            case FormationType::CYLINDER:
+                params.radius *= scale;
+                params.sizeY *= scale;
+                break;
+            default:
+                break;
+        }
+        return params;
+    }
+
+    void SpellSystem::queueAsyncFormationCreation(const SpellEffect &s, float arrivalRatio,
+                                                  float previousRatio) {
         if (isShuttingDown()) return;
         // Copy what we need
         const glm::vec3 center = s.center;
@@ -853,31 +884,13 @@ namespace gl3 {
         const glm::vec3 color = s.formationColor;
         const uint8_t dominantType = s.dominantType;
 
-        FormationParams paramsCopy = s.formationParams;
-        paramsCopy.center = center;
+        FormationParams baseParams = s.formationParams;
+        baseParams.center = center;
 
-        switch (paramsCopy.type) {
-            case FormationType::SPHERE:
-                paramsCopy.radius *= (arrivalRatio * 0.7f + 0.3f);
-                break;
-            case FormationType::HOLLOW_SPHERE:
-                paramsCopy.radius *= (arrivalRatio * 0.7f + 0.3f);
-                break;
-            case FormationType::SPEAR:
-            case FormationType::PLATFORM:
-            case FormationType::WALL:
-            case FormationType::CUBE:
-                paramsCopy.sizeX *= (arrivalRatio * 0.7f + 0.3f);
-                paramsCopy.sizeY *= (arrivalRatio * 0.7f + 0.3f);
-                paramsCopy.sizeZ *= (arrivalRatio * 0.7f + 0.3f);
-                break;
-            case FormationType::CYLINDER:
-                paramsCopy.radius *= (arrivalRatio * 0.7f + 0.3f);
-                paramsCopy.sizeY *= (arrivalRatio * 0.7f + 0.3f);
-                break;
-            default:
-                break;
-        }
+        FormationParams paramsCopy = growthStageParams(baseParams, arrivalRatio);
+        const bool hasPrevious = baseParams.fluid && previousRatio >= 0.0f;
+        const FormationParams previousParams =
+                hasPrevious ? growthStageParams(baseParams, previousRatio) : baseParams;
 
         std::weak_ptr<SpellSystem> weakSelf = shared_from_this();
 
@@ -888,10 +901,12 @@ namespace gl3 {
         formation.radius = paramsCopy.getBoundingRadius();
 
         if (ctx.mainThreadDispatcher) {
-            ctx.mainThreadDispatcher([weakSelf, formation, material, paramsCopy]() mutable {
+            ctx.mainThreadDispatcher([weakSelf, formation, material, paramsCopy,
+                                             previousParams, hasPrevious]() mutable {
                 auto self = weakSelf.lock();
                 if (!self || self->isShuttingDown()) return;
-                self->carveFormationWithSDF(formation, material, paramsCopy);
+                self->carveFormationWithSDF(formation, material, paramsCopy,
+                                            hasPrevious ? &previousParams : nullptr);
             });
         }
     }
@@ -1216,7 +1231,7 @@ namespace gl3 {
         }
 
         if (spell.multicastGroup != 0 || spell.orbitEnabled ||
-            spell.formationParams.type == FormationType::SPEAR ||
+            spell.formationParams.type == FormationType::SPEAR || spell.formationParams.fluid ||
             spell.formationParams.payload) {
             const auto& form = spell.formationParams;
 
@@ -1604,8 +1619,55 @@ namespace gl3 {
         }
     }
 
+    static void carveFluidInChunk(Chunk* chunk,
+                                  const glm::vec3& chunkOrigin,
+                                  const WorldPlanet& formation,
+                                  uint64_t material,
+                                  const FormationParams& params,
+                                  const FormationParams* previous) {
+        bool touched = false;
+        for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
+            for (int ly = 0; ly <= CHUNK_SIZE; ++ly) {
+                for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
+                    auto& voxel = chunk->voxels(lx, ly, lz);
+                    if (voxel.density >= 0.0f) continue;
+
+                    const glm::vec3 p =
+                            chunkOrigin + glm::vec3((float) lx, (float) ly, (float) lz) * VOXEL_SIZE;
+
+                    if (previous && voxel.material == material) {
+                        const float old = previous->evaluate(p);
+                        if (old >= -VOXEL_SIZE && std::abs(voxel.fluidDensity - old) < 1e-4f) {
+                            voxel.fluidDensity = -1.0f;
+                            if (voxel.type == 3) voxel.type = 0;
+                            touched = true;
+                        }
+                    }
+
+                    const float d = params.evaluate(p);
+                    if (d < -VOXEL_SIZE || d <= voxel.fluidDensity) continue;
+
+                    voxel.fluidDensity = d;
+                    voxel.color = formation.color;
+                    voxel.material = material;
+                    if (d >= 0.0f) {
+                        voxel.type = 3;
+                        voxel.density = -1.0f;
+                        touched = true;
+                    }
+                }
+            }
+        }
+
+        if (touched) {
+            chunk->hasFluid = true;
+            chunk->meshDirty = true;
+        }
+    }
+
     void SpellSystem::carveFormationWithSDF(const WorldPlanet &formation, uint64_t material,
-                                            const FormationParams &params) {
+                                            const FormationParams &params,
+                                            const FormationParams *previous) {
         if (!ctx.chunks || !ctx.worldToChunk || !ctx.getChunkMin || !ctx.markChunkModified) return;
         TRACY_CPU_ZONE("Carve");
 
@@ -1646,7 +1708,13 @@ namespace gl3 {
         }
 
         // Process based on formation type
-        if (params.type == FormationType::SPHERE) {
+        if (params.fluid) {
+#pragma omp parallel for schedule(dynamic)
+            for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
+                auto &work = chunksToProcess[i];
+                carveFluidInChunk(work.chunk, work.origin, formation, material, params, previous);
+            }
+        } else if (params.type == FormationType::SPHERE) {
 #pragma omp parallel for schedule(dynamic)
             for (int i = 0; i < (int) chunksToProcess.size(); ++i) {
                 auto &work = chunksToProcess[i];

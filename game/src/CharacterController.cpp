@@ -601,8 +601,22 @@ namespace gl3 {
             }
         }
 
+        bool inFluidSpell = false;
+        if (physicsManager) {
+            for (const auto &upBody : physicsManager->getBodies()) {
+                const VoxelPhysicsBody *body = upBody.get();
+                if (!body || !body->active || !body->fluid) continue;
+
+                const glm::vec3 d = glm::abs(body->position - state.position);
+                inFluidSpell = body->shapeType == VoxelPhysicsBody::ShapeType::BOX
+                               ? glm::all(glm::lessThan(d, body->shapeExtents + radius))
+                               : glm::length(d) < body->radius + radius;
+                if (inFluidSpell) break;
+            }
+        }
+
         // Apply fluid resistance (drag) - MUCH stronger in fluid
-        if (state.isInFluid) {
+        if (state.isInFluid || inFluidSpell) {
             float speed = glm::length(state.velocity);
             if (speed > 0.001f) {
                 // Stronger drag in fluid
@@ -867,7 +881,7 @@ namespace gl3 {
         const auto &bodies = physicsManager->getBodies();
         for (const auto &upBody : bodies) {
             VoxelPhysicsBody *body = upBody.get();
-            if (!body || !body->active || body->isAnchor) continue;
+            if (!body || !body->active || body->isAnchor || body->fluid) continue;
 
             float sumR = capR + body->radius;
 
@@ -1283,9 +1297,6 @@ namespace gl3 {
     }
     bool CharacterController::isPointInFluid(FixedGridChunkManager* chunkManager, const glm::vec3& worldPos) const {
         if (!chunkManager) return false;
-        // Uses the same trilinear sampling scheme as solid collision, against
-        // the independent fluid field, so "am I in fluid?" and "am I colliding
-        // with solid terrain?" never disagree at cell boundaries.
         return sampleFluidDensityAtWorld(chunkManager, worldPos) >= 0.0f;
     }
 

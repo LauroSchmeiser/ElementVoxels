@@ -389,10 +389,6 @@ namespace gl3 {
                     "Single", "Multi",  "Radial"
             };
 
-            static const char* states[] = {
-                    "Adaptive", "Solid", "Fluid", "Dense", "Viscous"
-            };
-
             static const char* triggers[] = {
                     "None", "Timer", "Collisions", "Material"
             };
@@ -551,13 +547,18 @@ namespace gl3 {
                         ImGui::SliderFloat("##sequenceInterval", &p.sequenceInterval, 0.05f, 1.0f, "%.2f s");
                     }
                     break;
-                case 4:
-                    ImGui::BeginDisabled();
+                case 4: {
                     ImGui::TextUnformatted("MATERIAL STATE");
-                    choices("##state", p.state, states);
-                    ImGui::EndDisabled();
-                    ImGui::TextDisabled("States are not implemented yet.");
+                    static const char* castStates[] = { "Solid", "Fluid" };
+                    int fluid = p.state == SpellState::Fluid ? 1 : 0;
+                    if (ImGui::Combo("##state", &fluid, castStates, 2)) {
+                        p.state = fluid ? SpellState::Fluid : SpellState::Solid;
+                    }
+                    ImGui::TextDisabled(fluid
+                                        ? "Passes through and slows. A third of the material cost."
+                                        : "Blocks and damages on impact.");
                     break;
+                }
 
                 case 5: {
                     ImGui::TextUnformatted("TRIGGER");
