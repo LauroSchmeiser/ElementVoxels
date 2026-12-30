@@ -49,6 +49,9 @@ namespace gl3 {
             if (!mgr) return changed;
             robin_hood::unordered_map<CellKey, Chunk*, CellKeyHash> touched;
 
+            glm::ivec3 cachedCoord(INT32_MAX);
+            Chunk* cachedChunk = nullptr;
+
             auto forEachCopy = [&](const glm::ivec3& g, auto&& fn) {
                 glm::ivec3 first, last;
                 for (int a = 0; a < 3; ++a) {
@@ -58,7 +61,11 @@ namespace gl3 {
                 for (int cx = first.x; cx <= last.x; ++cx)
                     for (int cy = first.y; cy <= last.y; ++cy)
                         for (int cz = first.z; cz <= last.z; ++cz) {
-                            Chunk* chunk = mgr->getChunk(ChunkCoord{cx, cy, cz});
+                            if (cachedCoord != glm::ivec3(cx, cy, cz)) {
+                                cachedCoord = {cx, cy, cz};
+                                cachedChunk = mgr->getChunk(ChunkCoord{cx, cy, cz});
+                            }
+                            Chunk* chunk = cachedChunk;
                             if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
                             Voxel& v = chunk->voxels(g.x - cx * CHUNK_SIZE,
                                                      g.y - cy * CHUNK_SIZE,

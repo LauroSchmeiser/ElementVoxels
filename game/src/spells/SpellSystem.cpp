@@ -199,13 +199,24 @@ namespace gl3 {
             return;
         }
 
+        const auto shots = spellShots(definition, direction);
+        std::vector<FormationParams> shotForms;
+        shotForms.reserve(shots.size());
+        for (const SpellShot& shot : shots) shotForms.push_back(shot.formation);
+
+        const int neededVoxels = spellVolumeCost(shotForms, definition.materialCostScale);
+        const float neededRadius = std::cbrt(neededVoxels * 0.48f) * 1.6f * VOXEL_SIZE;
+        const float searchRadius = std::max(definition.searchRadius,
+                                            std::min(neededRadius, 128.0f * VOXEL_SIZE));
+
         SpellCastRequest req = buildSpellCastRequestSnapshot(
                 definition.formation.center,
-                definition.searchRadius,
+                searchRadius,
                 0,
                 definition.strength,
                 definition.formation,
-                definition.allowedTypeMask
+                definition.allowedTypeMask,
+                static_cast<std::size_t>(neededVoxels)
         );
 
         req.excludedMaterials = definition.excludedMaterials;
@@ -222,9 +233,7 @@ namespace gl3 {
         req.lifetime = 20.0f;
         req.materialCostScale = definition.materialCostScale;
         req.preserveFormation = true;
-        const auto shots = spellShots(definition, direction);
         const std::size_t baseCount = std::max<std::size_t>(1, spellFormations(definition).size());
-        req.formations.reserve(shots.size());
         for (const SpellShot& shot : shots) {
             FormationParams formation = shot.formation;
 
@@ -301,7 +310,8 @@ namespace gl3 {
             uint64_t targetMaterial,
             float strength,
             const FormationParams &baseFormationParams,
-            uint32_t allowedTypeMask
+            uint32_t allowedTypeMask,
+            std::size_t neededVoxels
     ) {
         TRACY_CPU_ZONE("buildSnapshot");
 
@@ -313,11 +323,44 @@ namespace gl3 {
         req.baseFormationParams = baseFormationParams;
         req.allowedTypeMask = allowedTypeMask;
 
-        auto chunks = ctx.chunks->getChunksInRadius(center, searchRadius);
-        req.chunks.reserve(chunks.size());
+        const float chunkWorld = CHUNK_SIZE * VOXEL_SIZE;
+        const float reach = std::min(searchRadius, 128.0f * VOXEL_SIZE) + chunkWorld;
+        const glm::ivec3 first(glm::floor((center - reach) / chunkWorld));
+        const glm::ivec3 last(glm::floor((center + reach) / chunkWorld));
 
-        for (const auto &[coord, chunk]: chunks) {
-            if (!chunk) continue;
+        struct Nearby {
+            float distance;
+            ChunkCoord coord;
+            Chunk* chunk;
+        };
+        std::vector<Nearby> chunks;
+        for (int cx = first.x; cx <= last.x; ++cx)
+            for (int cy = first.y; cy <= last.y; ++cy)
+                for (int cz = first.z; cz <= last.z; ++cz) {
+                    const ChunkCoord coord{cx, cy, cz};
+                    Chunk* chunk = ctx.chunks->getChunk(coord);
+                    if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+                    const glm::vec3 middle = (glm::vec3(cx, cy, cz) + 0.5f) * chunkWorld;
+                    const float distance = glm::distance(middle, center);
+                    if (distance <= reach) chunks.push_back({distance, coord, chunk});
+                }
+        std::sort(chunks.begin(), chunks.end(),
+                  [](const Nearby& a, const Nearby& b) { return a.distance < b.distance; });
+
+        const float alwaysCopied = CHUNK_SIZE * VOXEL_SIZE * 4.0f;
+        std::size_t solidCount = 0;
+
+        for (const auto &[distance, coord, chunk]: chunks) {
+            // Far chunks are only copied until there is plenty of material
+            if (neededVoxels > 0 && distance > alwaysCopied && solidCount >= neededVoxels * 3) break;
+
+            std::size_t solids = 0;
+            for (int x = 0; x < CHUNK_SIZE; ++x)
+                for (int y = 0; y < CHUNK_SIZE; ++y)
+                    for (int z = 0; z < CHUNK_SIZE; ++z)
+                        solids += chunk->voxels(x, y, z).isSolid();
+            if (solids == 0) continue;
+            solidCount += solids;
 
             SpellCastRequest::ChunkSnapshot snap;
             snap.coord = coord;
@@ -333,7 +376,6 @@ namespace gl3 {
                                 (size_t) x +
                                 (size_t) y * (CHUNK_SIZE + 1) +
                                 (size_t) z * (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1);
-                        if (!chunk->voxelData) continue;
                         snap.voxelsLinear[idx] = chunk->voxels(x, y, z);
                     }
 
@@ -688,7 +730,7 @@ namespace gl3 {
                 if (arrivalRatio >= 0.8f) s.geometryCreated = true;
             } else {
                 // Static constructs grow in a few steps as their voxels arrive
-                constexpr int kStages = 5;
+                constexpr int kStages = 1;
                 const int stage = arrivedCount >= total
                                   ? kStages
                                   : static_cast<int>(arrivalRatio * kStages);

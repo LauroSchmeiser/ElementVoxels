@@ -164,6 +164,7 @@ namespace gl3 {
                 std::max<std::size_t>(1, req.formations.size());
 
         maxVoxels = std::max(maxVoxels, static_cast<int>(2 * copyCount * req.minVisualVoxelsPerCopy));
+        maxVoxels = std::max(maxVoxels, spellVolumeCost(req.formations, costScale));
 
         struct Candidate
         {
@@ -350,7 +351,7 @@ namespace gl3 {
         {
             ZoneScopedN("SpellCastAsync::runJob::BuildVisualVoxels");
             // Cubes on screen are capped; the rest of the cost is only removed from the world
-            const std::size_t visualSize = std::min<std::size_t>(candidates.size() / 2, 800);
+            const std::size_t visualSize = std::min<std::size_t>(candidates.size() / 2, 500);
             visual.reserve(visualSize);
 
             for (size_t i = 0; i < visualSize; ++i)
@@ -508,13 +509,12 @@ namespace gl3 {
         {
             ZoneScopedN("SpellCastAsync::runJob::BuildStampsAndSpell");
 
-            stamps.reserve(visual.size());
             touched.reserve(visual.size());
+            stamps.reserve(candidates.size());
 
             for (const auto& c : candidates)
             {
                 jobConsumed.push_back(voxelKey(c.worldPos));
-                touched.push_back(c.chunkCoord);
 
                 CraterStampBatch::Stamp s;
                 s.center = c.worldPos;

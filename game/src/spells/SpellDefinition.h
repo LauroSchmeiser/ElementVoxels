@@ -134,6 +134,38 @@ namespace gl3 {
         return form.fluid ? std::max(4, static_cast<int>(cost * kFluidCostFraction)) : cost;
     }
 
+    constexpr int kMaxSpellVoxelCost = 1000000;
+
+    // Voxels needed to fill every construct of a cast
+    inline int spellVolumeCost(const std::vector<FormationParams>& forms, float costScale) {
+        constexpr float pi = 3.14159265358979323846f;
+        float total = 0.0f;
+        for (const FormationParams& f : forms) {
+            float volume = f.sizeX * f.sizeY * f.sizeZ;
+            switch (f.type) {
+                case FormationType::SPHERE:
+                    volume = 4.0f / 3.0f * pi * f.radius * f.radius * f.radius;
+                    break;
+                case FormationType::HOLLOW_SPHERE:
+                    volume = 4.0f / 3.0f * pi * f.radius * f.radius * f.radius *
+                             (1.0f - f.innerRatio * f.innerRatio * f.innerRatio);
+                    break;
+                case FormationType::CYLINDER:
+                    volume = pi * f.radius * f.radius * f.sizeY;
+                    break;
+                case FormationType::SPEAR:
+                    volume = pi * 0.25f * f.sizeX * f.sizeX * f.sizeZ * 0.5f * f.pierceMultiplier;
+                    break;
+                default:
+                    break;
+            }
+            total += f.fluid ? volume * kFluidCostFraction : volume;
+        }
+        const float voxels = total / (VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE) *
+                             std::clamp(costScale, 0.05f, 1.0f);
+        return static_cast<int>(std::min(voxels, static_cast<float>(kMaxSpellVoxelCost)));
+    }
+
     inline void clampFormationSize(FormationParams& form) {
         switch (form.type) {
             case FormationType::SPHERE:

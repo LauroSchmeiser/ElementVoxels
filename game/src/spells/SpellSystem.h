@@ -74,7 +74,8 @@ namespace gl3 {
         SpellCastRequest buildSpellCastRequestSnapshot(
                 const glm::vec3& center, float searchRadius, uint64_t targetMaterial,
                 float strength, const FormationParams& baseFormationParams,
-                uint32_t allowedTypeMask = kAllVoxelTypesMask);
+                uint32_t allowedTypeMask = kAllVoxelTypesMask,
+                std::size_t neededVoxels = 0);
 
         struct GpuTrianglesReadback {
             std::vector<glm::vec3> vertsLocal;   // local-space (world - spell.center)

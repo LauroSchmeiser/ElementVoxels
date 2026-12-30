@@ -4418,6 +4418,8 @@ void Game::update() {
         });
 
         if (changed) {
+            TRACY_CPU_ZONE("Game::Changed, Update Lighting");
+
             chunkRenderer->updateLightSpatialHash();
             chunkRenderer->uploadMergedLightsToGPU();
             lightIndicesDirty = true;
@@ -4427,6 +4429,7 @@ void Game::update() {
 
     if (dirtyQueueElapsed >= 3.5f) {
         dirtyQueueElapsed = 0.0f;
+        TRACY_CPU_ZONE("Game::Purge Stale Chunks");
 
         chunkManager->purgeStaleDirtyChunks([&](const ChunkCoord& coord) {
             return shouldKeepChunkResident(
@@ -4440,6 +4443,7 @@ void Game::update() {
     }
 
     if (emissiveBillboardsDirty) {
+        TRACY_CPU_ZONE("Game::Refresh Billboards");
         refreshMergedEmissiveBillboards();
     }
     {
@@ -4475,7 +4479,8 @@ void Game::update() {
         chunkRenderer->updateLodTransitions(deltaTime);
 
         chunkManager->rebuildDirtyChunks(
-                [this](Chunk *chunk) {
+        [this](Chunk *chunk) {
+                    TRACY_CPU_ZONE("Game::rebuild Dirty Chunks()");
                     float dist = glm::distance(
                             chunkManager->getChunkMin(chunk->coord) + glm::vec3(CHUNK_SIZE * VOXEL_SIZE * 0.5f),
                             cameraPos
@@ -4501,6 +4506,8 @@ void Game::update() {
 
 // per-chunk light index buffer
     if (lightIndicesDirty || lightIndexElapsed >= 0.5f) {
+        TRACY_CPU_ZONE("Game::buildAndUploadChunkLightIndexBuffer()");
+
         lightIndicesDirty = false;
         lightIndexElapsed = 0.0f;
 
@@ -4568,26 +4575,33 @@ void Game::update() {
                 characterController->setGravityDirection(gravDir);
             }
         });
-        for (auto &spell: spellSystem->spells()) {
-            if (spell.physicsBody && spell.physicsBody->material == 9) {
-                glm::vec3 dist = (cameraPos - spell.physicsBody->position);
-                float distsq = glm::sqrt(dist.x * dist.x + dist.y * dist.y + dist.z * dist.z);
-                if (distsq < (spell.radius * 1.5f)) {
-                    registerPlayerDamage({
-                                                 deltaTime * 0.25f * distsq *
-                                                 (glm::sqrt(spell.physicsBody->radius * 0.01f)),
-                                                 dist,
-                                                 (float) glfwGetTime(),
-                                                 5.5f
-                                         });
+
+        {
+            TRACY_CPU_ZONE("Game::UpdateSpellDamage()");
+            for (auto &spell: spellSystem->spells()) {
+                if (spell.physicsBody && spell.physicsBody->material == 9) {
+                    glm::vec3 dist = (cameraPos - spell.physicsBody->position);
+                    float distsq = glm::sqrt(dist.x * dist.x + dist.y * dist.y + dist.z * dist.z);
+                    if (distsq < (spell.radius * 1.5f)) {
+                        registerPlayerDamage({
+                                                     deltaTime * 0.25f * distsq *
+                                                     (glm::sqrt(spell.physicsBody->radius * 0.01f)),
+                                                     dist,
+                                                     (float) glfwGetTime(),
+                                                     5.5f
+                                             });
+                    }
                 }
             }
         }
     }
 
-    input.update(window);
-    actions.update(input);
-    keyBindings.update(window);
+    {
+        TRACY_CPU_ZONE("UpdateInput()");
+        input.update(window);
+        actions.update(input);
+        keyBindings.update(window);
+    }
 
 // Now use clean, readable input checks
     if (actions["Escape"].wasJustPressed && !keyBindings.swallowedEscape()) {
@@ -5263,7 +5277,7 @@ bool Game::shouldKeepChunkResident(
                 pulse = 1.0f + 0.16f * std::sin(glfwGetTime() * 8.0f + v->currentPos.x);
             }
 
-            float halfSize = (VOXEL_SIZE * 0.25f) * pulse;
+            float halfSize = (VOXEL_SIZE * 2.0f) * pulse;
 
             posScaleData.push_back(v->currentPos.x);
             posScaleData.push_back(v->currentPos.y);

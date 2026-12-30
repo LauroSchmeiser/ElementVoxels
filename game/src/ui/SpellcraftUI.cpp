@@ -973,6 +973,13 @@ namespace gl3 {
                 glm::vec3(0, 0, -1)
         );
 
+        std::vector<FormationParams> previewForms;
+        for (const SpellShot& shot : spellShots(preview, glm::vec3(0, 0, -1)))
+            previewForms.push_back(shot.formation);
+        const int voxelCost = std::max(
+                spellVoxelCost(preview.formation, preview.materialCostScale),
+                spellVolumeCost(previewForms, preview.materialCostScale));
+
         ImGui::Separator();
 
         ImGui::TextDisabled(
@@ -983,13 +990,13 @@ namespace gl3 {
             ImGui::Text(
                     "Bounding radius: %.1f  |  Orbit speed: 0.8 rad/s  |  Voxel limit: %d",
                     preview.formation.getBoundingRadius(),
-                    spellVoxelCost(preview.formation, preview.materialCostScale));
+                    voxelCost);
         } else {
             ImGui::Text(
                     "Bounding radius: %.1f  |  Launch speed: %.1f  |  Voxel limit: %d",
                     preview.formation.getBoundingRadius(),
                     preview.launchSpeed,
-                    spellVoxelCost(preview.formation, preview.materialCostScale));
+                    voxelCost);
         }
 
         ImGui::TextDisabled(

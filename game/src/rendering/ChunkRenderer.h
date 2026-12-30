@@ -86,7 +86,7 @@ namespace gl3 {
         bool tryResolveFluidVertexCount(Chunk* chunk);
 
     public:
-        int MAX_CHUNKS_GPU = 2500;
+        int MAX_CHUNKS_GPU = 3000;
 
         void generateChunkMesh(Chunk* chunk, int lodStep = 1);
         bool requestChunkMesh(Chunk* chunk, int lod);
