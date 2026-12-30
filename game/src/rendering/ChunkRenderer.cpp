@@ -1295,7 +1295,7 @@ namespace gl3 {
     std::vector<OutVertexStd430> ChunkRenderer::simplifyTriangleSoup(const OutVertexStd430* soup, size_t n, size_t maxVerts)
     {
         TRACY_CPU_ZONE("ChunkRenderer::simplifyTriangleSoup");
-        if (n <= maxVerts) return std::vector<OutVertexStd430>(soup, soup + n);
+        if (n <= maxVerts) return {soup, soup + n};
         std::vector<float> positions(n * 3);
         for (size_t i = 0; i < n; ++i) {
             positions[i * 3 + 0] = soup[i].pos[0];

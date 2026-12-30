@@ -2,7 +2,9 @@
 // All Rights Reserved by Lauro Schmeiser
 //
 
+#include <cstdint>
 #include <deque>
+#include <unordered_set>
 #include "spellCastAsync.h"
 #include "SpellDefinition.h"
 
@@ -14,8 +16,20 @@
 
 namespace gl3 {
 
-    // Trigger-spawned casts wait here (guarded by mtx). One SpellCastAsync exists at a time.
-    static std::deque<SpellCastRequest> childBacklog;
+    // Casts wait here in order (guarded by mtx). One SpellCastAsync exists at a time.
+    // Each request holds a world snapshot, so it also remembers what earlier jobs used up.
+    struct WaitingCast {
+        SpellCastRequest request;
+        std::unordered_set<int64_t> used;
+    };
+    static std::deque<WaitingCast> waiting;
+    static std::unordered_set<int64_t> jobExclusions;   // for the job being run
+    static std::vector<int64_t> jobConsumed;            // worker thread only
+
+    static int64_t voxelKey(const glm::vec3& p) {
+        const auto part = [](float v) { return static_cast<int64_t>(std::llround(v / VOXEL_SIZE)) & 0x1FFFFF; };
+        return (part(p.x) << 42) | (part(p.y) << 21) | part(p.z);
+    }
 
 
     static inline int clampi(int v, int lo, int hi) { return std::max(lo, std::min(hi, v)); }
@@ -35,7 +49,7 @@ namespace gl3 {
         {
             std::lock_guard<std::mutex> lk(mtx);
             shouldStop = true;
-            childBacklog.clear();
+            waiting.clear();
             cv.notify_all();
         }
         if (worker.joinable())
@@ -49,16 +63,15 @@ namespace gl3 {
 
         if (!inFlight.has_value())
         {
+            jobExclusions.clear();
             inFlight = std::move(req);
             cv.notify_all();
             return;
         }
 
-        if (!req.formations.empty() && req.formations.front().childCast) {
-            if (childBacklog.size() < 32) childBacklog.push_back(std::move(req));
-        } else {
-            queued = std::move(req);
-        }
+        const bool child = !req.formations.empty() && req.formations.front().childCast;
+        if (waiting.size() < (child ? 32u : 8u)) waiting.push_back({std::move(req), {}});
+        else std::cerr << "Spell cast dropped: queue is full\n";
         cv.notify_all();
     }
 
@@ -104,15 +117,13 @@ namespace gl3 {
                 std::lock_guard<std::mutex> lk(mtx);
                 completed.push_back(std::move(result));
 
-                if (queued.has_value())
+                for (WaitingCast& next : waiting) next.used.insert(jobConsumed.begin(), jobConsumed.end());
+
+                if (!waiting.empty())
                 {
-                    inFlight = std::move(*queued);
-                    queued.reset();
-                }
-                else if (!childBacklog.empty())
-                {
-                    inFlight = std::move(childBacklog.front());
-                    childBacklog.pop_front();
+                    jobExclusions = std::move(waiting.front().used);
+                    inFlight = std::move(waiting.front().request);
+                    waiting.pop_front();
                 }
                 else
                 {
@@ -136,6 +147,7 @@ namespace gl3 {
 
         SpellCastResult out;
         out.ok = false;
+        jobConsumed.clear();
 
         const float radiusSq = req.searchRadius * req.searchRadius;
 
@@ -145,8 +157,8 @@ namespace gl3 {
                 1.0f
         );
 
-        int maxVoxels = spellVoxelLimit(req.baseFormationParams.getBoundingRadius(), costScale);
-        maxVoxels *= std::max(1, req.voxelBudgetMultiplier);
+        int maxVoxels = spellVoxelCost(req.baseFormationParams, costScale);
+        maxVoxels = std::min(6000, maxVoxels * std::max(1, req.voxelBudgetMultiplier));
 
         const std::size_t copyCount =
                 std::max<std::size_t>(1, req.formations.size());
@@ -215,6 +227,7 @@ namespace gl3 {
                             glm::vec3 diff = worldPos - req.center;
                             float d2 = glm::dot(diff, diff);
                             if (d2 > radiusSq) continue;
+                            if (jobExclusions.count(voxelKey(worldPos))) continue;
 
                             int& count = materialCounts[v.material];
                             ++count;
@@ -270,6 +283,7 @@ namespace gl3 {
                             glm::vec3 diff = worldPos - req.center;
                             float d2 = glm::dot(diff, diff);
                             if (d2 > radiusSq) continue;
+                            if (jobExclusions.count(voxelKey(worldPos))) continue;
 
                             candidates.push_back({
                                                          worldPos,
@@ -333,7 +347,8 @@ namespace gl3 {
         glm::vec3 avgColor(0.0f);
         {
             ZoneScopedN("SpellCastAsync::runJob::BuildVisualVoxels");
-            size_t visualSize= (candidates.size()/2);
+            // Cubes on screen are capped; the rest of the cost is only removed from the world
+            const std::size_t visualSize = std::min<std::size_t>(candidates.size() / 2, 800);
             visual.reserve(visualSize);
 
             for (size_t i = 0; i < visualSize; ++i)
@@ -366,7 +381,10 @@ namespace gl3 {
             ZoneScopedN("SpellCastAsync::runJob::AdjustFormationAndTargets");
 
             const float voxelVolumeWorld = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
-            float desiredVolumeWorld = (float)visual.size() * voxelVolumeWorld / costScale;
+            // Paying more must not inflate the shape, so sizing keeps the old ceiling
+            const std::size_t sizingCount = std::min<std::size_t>(
+                    visual.size(), 250u * std::max(1, req.voxelBudgetMultiplier));
+            float desiredVolumeWorld = (float)sizingCount * voxelVolumeWorld / costScale;
 
             const float packingEfficiency = 0.3f;
 
@@ -491,8 +509,19 @@ namespace gl3 {
             stamps.reserve(visual.size());
             touched.reserve(visual.size());
 
-            for (const auto& c : candidates)
+            // One crater stamp covers its neighbours. Past 500 voxels, use one per
+            // 2x2x2 block to keep the main thread cheap.
+            std::unordered_set<int64_t> stampedBlocks;
+            for (std::size_t i = 0; i < candidates.size(); ++i)
             {
+                const auto& c = candidates[i];
+                jobConsumed.push_back(voxelKey(c.worldPos));
+                touched.push_back(c.chunkCoord);
+
+                const glm::vec3 block = glm::floor(c.worldPos / (2.0f * VOXEL_SIZE));
+                const bool fresh = stampedBlocks.insert(voxelKey(block * VOXEL_SIZE)).second;
+                if (i >= 500 && !fresh) continue;
+
                 CraterStampBatch::Stamp s;
                 s.center = c.worldPos;
                 s.radius = 2.0f * VOXEL_SIZE;
@@ -501,8 +530,6 @@ namespace gl3 {
                 s.filterMaterial = req.preserveFormation;
                 s.material = static_cast<uint32_t>(*resolvedMaterial);
                 stamps.push_back(s);
-
-                touched.push_back(c.chunkCoord);
             }
 
             SpellEffect spell;

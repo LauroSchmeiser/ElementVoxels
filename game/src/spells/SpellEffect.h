@@ -275,6 +275,7 @@ struct SpellEffect {
     float radius;
     float strength;
     bool geometryCreated = false;
+    int growthStage = 0;      // static constructs grow in steps
     uint64_t targetMaterial;
     glm::vec3 formationColor;
     float formationRadius = 0.0f;

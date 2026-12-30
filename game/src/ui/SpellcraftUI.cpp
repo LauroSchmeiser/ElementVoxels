@@ -113,7 +113,7 @@ namespace gl3 {
                     true
             );
 
-            const float maxRadius = 20.0f * VOXEL_SIZE; // zooms out only beyond this
+            const float maxRadius = 10.0f * VOXEL_SIZE; // zooms out only beyond this
                 float displayRadius = maxRadius;
 
             for (const auto& form : forms) {
@@ -433,7 +433,7 @@ namespace gl3 {
                     ImGui::SliderFloat(
                             "##scale",
                             &p.scale,
-                            0.01f,
+                            0.5f,
                             30.0f,
                             "%.2f"
                     );
@@ -982,17 +982,13 @@ namespace gl3 {
             ImGui::Text(
                     "Bounding radius: %.1f  |  Orbit speed: 0.8 rad/s  |  Voxel limit: %d",
                     preview.formation.getBoundingRadius(),
-                    spellVoxelLimit(
-                            preview.formation.getBoundingRadius(),
-                            preview.materialCostScale));
+                    spellVoxelCost(preview.formation, preview.materialCostScale));
         } else {
             ImGui::Text(
                     "Bounding radius: %.1f  |  Launch speed: %.1f  |  Voxel limit: %d",
                     preview.formation.getBoundingRadius(),
                     preview.launchSpeed,
-                    spellVoxelLimit(
-                            preview.formation.getBoundingRadius(),
-                            preview.materialCostScale));
+                    spellVoxelCost(preview.formation, preview.materialCostScale));
         }
 
         ImGui::TextDisabled(

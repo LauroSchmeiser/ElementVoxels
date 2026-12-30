@@ -21,6 +21,8 @@
 #include "physics/MaterialCollisionPolicy.h"
 #include "physics/Penetration.h"
 #include "rendering/SpellVfx.h"
+#include "Input/KeyBindings.h"
+#include "ui/SpellHud.h"
 
 #ifndef TRACY_GPU_ENABLED
 #define TRACY_CPU_ZONE(nameStr) ZoneScopedN(nameStr)
@@ -29,6 +31,7 @@
 namespace gl3 {
 
     static SpellVfx spellVfx;
+    static KeyBindings keyBindings;
 
     static glm::vec3 spellEffectColor(SpellReaction reaction) {
         switch (reaction) {
@@ -1542,6 +1545,42 @@ namespace gl3 {
         }
 
         // ----------------
+        // Spell bar (bottom centre)
+        // ----------------
+        if (!paused) {
+            keyBindings.cancelCapture();
+            const ImGuiIO& io = ImGui::GetIO();
+            const float size = 112.0f, gap = 12.0f;
+            const float left = (io.DisplaySize.x - (3.0f * size + 2.0f * gap)) * 0.5f;
+            const char* slotIds[] = {"CastSlot1", "CastSlot2", "CastSlot3"};
+            const char* shapeNames[] = {"Sphere", "Wall", "Platform", "Cube", "Cylinder", "Hollow sphere", "Spear"};
+            const char* triggerNames[] = {"", "Timer", "Collision", "Material"};
+            const char* effectNames[] = {"", "Burst", "Explosion", "Convert", "Expand", "Cast"};
+
+            for (std::size_t slot = 0; slot < spellcraftLoadout.size() && slot < 3; ++slot) {
+                const SpellDefinition& definition = spellcraftLoadout[slot];
+                // fixed direction, so the icon does not turn with the camera
+                const auto resolved = resolveSpellDefinition(
+                        definition, glm::vec3(0.0f), glm::vec3(0, 0, -1), glm::vec3(0, 1, 0));
+
+                std::string combo;
+                if (definition.trigger != SpellTrigger::None && definition.reaction != SpellReaction::None) {
+                    combo = std::string(triggerNames[static_cast<int>(definition.trigger)]) + " > " +
+                            effectNames[static_cast<int>(definition.reaction)];
+                }
+                const glm::vec3 c = combo.empty() ? glm::vec3(0.55f, 0.8f, 1.0f)
+                                                  : spellEffectColor(definition.reaction);
+                drawSpellHudSlot(
+                        ImGui::GetBackgroundDrawList(),
+                        ImVec2(left + slot * (size + gap), io.DisplaySize.y - size - 16.0f), size,
+                        spellFormations(resolved), keyBindings.keyName(slotIds[slot]),
+                        shapeNames[static_cast<int>(definition.shape)], combo,
+                        ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, 1.0f)),
+                        keyBindings[slotIds[slot]].isHeld);
+            }
+        }
+
+        // ----------------
         // (A) Health bar
         // ----------------
         {
@@ -1871,6 +1910,24 @@ namespace gl3 {
                         lastHoveredButton = applyBtnId;
                     }
                     ImGui::SameLine();
+                    if (ImGui::CollapsingHeader("Controls")) {
+                        ImGui::TextDisabled("Click a key, then press the new one. Esc cancels.");
+                        ImGui::BeginChild("##controls", ImVec2(0.0f, 220.0f), true);
+                        const auto& list = keyBindings.bindings();
+                        for (int i = 0; i < KeyBindings::kCount; ++i) {
+                            ImGui::PushID(i);
+                            ImGui::TextUnformatted(list[i].label);
+                            ImGui::SameLine(220.0f);
+                            const std::string key = keyBindings.capturing() == i
+                                                    ? "Press a key..."
+                                                    : KeyBindings::name(list[i].primary);
+                            if (ImGui::Button(key.c_str(), ImVec2(160.0f, 0.0f))) keyBindings.startCapture(i);
+                            ImGui::PopID();
+                        }
+                        ImGui::EndChild();
+                        if (ImGui::Button("Reset keys", ImVec2(140.0f, 0.0f))) keyBindings.resetAndSave();
+                    }
+
                     if (ImGui::Button("Back", ImVec2(140, 38))) {
                         g_SoundManager.playSound(SoundID::MenuClose, 1.0f, 1.0f);
                         pauseSubmenu = PauseSubmenu::Main;
@@ -3183,15 +3240,6 @@ namespace gl3 {
                         });
 
         // Character movement
-        actions.addAction("MoveForward", {GLFW_KEY_W, GLFW_KEY_UP});
-        actions.addAction("MoveBack", {GLFW_KEY_S, GLFW_KEY_DOWN});
-        actions.addAction("MoveLeft", {GLFW_KEY_A, GLFW_KEY_LEFT});
-        actions.addAction("MoveRight", {GLFW_KEY_D, GLFW_KEY_RIGHT});
-        actions.addAction("Jump", {GLFW_KEY_SPACE});
-        actions.addAction("Sprint", {GLFW_KEY_LEFT_SHIFT});
-        actions.addAction("Crouch", {GLFW_KEY_LEFT_CONTROL});
-        actions.addAction("RollRight", {GLFW_KEY_E});
-        actions.addAction("RollLeft", {GLFW_KEY_Q});
 
         // Debug/UI actions
         actions.addAction("ToggleDebug", {GLFW_KEY_TAB});
@@ -3205,17 +3253,9 @@ namespace gl3 {
 
 
         actions.addAction("Escape", {GLFW_KEY_ESCAPE});
-        actions.addMouseAction("CastSlot1", GLFW_MOUSE_BUTTON_RIGHT);
-        actions.addAction("CastSlot2", {GLFW_KEY_R});
-        actions.addAction("CastSlot3", {GLFW_KEY_F});
 
 
-        actions.addAction("Teleport", {GLFW_KEY_1});
-        actions.addAction("ConvertToFluid", {GLFW_KEY_2});
-        actions.addAction("ExpandFluid", {GLFW_KEY_3});
-        actions.addAction("Pull", {GLFW_KEY_4});
 
-        actions.addAction("AirReset", {GLFW_KEY_C});
 
     }
 
@@ -3600,22 +3640,22 @@ namespace gl3 {
 
         while (accumulator >= fixedTimeStep) {
             glm::vec3 moveInput(0.0f);
-            if (actions["MoveForward"].isPressed) moveInput.z += 1.0f;
-            if (actions["MoveBack"].isPressed) moveInput.z -= 1.0f;
-            if (actions["MoveLeft"].isPressed) moveInput.x -= 1.0f;
-            if (actions["MoveRight"].isPressed) moveInput.x += 1.0f;
+            if (keyBindings["MoveForward"].isPressed) moveInput.z += 1.0f;
+            if (keyBindings["MoveBack"].isPressed) moveInput.z -= 1.0f;
+            if (keyBindings["MoveLeft"].isPressed) moveInput.x -= 1.0f;
+            if (keyBindings["MoveRight"].isPressed) moveInput.x += 1.0f;
 
             float swimVertical = 0.0f;
-            if (actions["Jump"].isPressed) swimVertical += 1.0f;      // Swim up (Space)
-            if (actions["Crouch"].isPressed) swimVertical -= 1.0f;    // Swim down (Ctrl)
+            if (keyBindings["Jump"].isPressed) swimVertical += 1.0f;      // Swim up (Space)
+            if (keyBindings["Crouch"].isPressed) swimVertical -= 1.0f;    // Swim down (Ctrl)
 
             float len = glm::length(moveInput);
             if (len > 1.0f) moveInput /= len;
 
-            bool jump = actions["Jump"].wasJustPressed;
-            bool sprint = actions["Sprint"].isPressed;
-            bool crouch = actions["Crouch"].isPressed;
-            bool airSlam = actions["AirReset"].isPressed;
+            bool jump = keyBindings["Jump"].wasJustPressed;
+            bool sprint = keyBindings["Sprint"].isPressed;
+            bool crouch = keyBindings["Crouch"].isPressed;
+            bool airSlam = keyBindings["AirReset"].isPressed;
 
             if (glm::length(cameraRight) > 1e-5f) {
                 cameraRight = glm::normalize(cameraRight);
@@ -4547,9 +4587,10 @@ void Game::update() {
 
     input.update(window);
     actions.update(input);
+    keyBindings.update(window);
 
 // Now use clean, readable input checks
-    if (actions["Escape"].wasJustPressed) {
+    if (actions["Escape"].wasJustPressed && !keyBindings.swallowedEscape()) {
         // glfwSetWindowShouldClose(window, true);
     }
 
@@ -4609,7 +4650,7 @@ void Game::update() {
     };
 
     for (std::size_t slot = 0; slot < spellcraftLoadout.size(); ++slot) {
-        if (actions[castActions[slot]].wasJustReleased && spellSystem) {
+        if (keyBindings[castActions[slot]].wasJustReleased && spellSystem) {
             spellSystem->castDefinition(
                     resolvePlayerSpell(slot),
                     getCameraFront()
@@ -4618,7 +4659,7 @@ void Game::update() {
     }
 
 
-    if (actions["Teleport"].wasJustReleased && skillTree.GetPage(3).skills[6].level > 0) {
+    if (keyBindings["Teleport"].wasJustReleased && skillTree.GetPage(3).skills[6].level > 0) {
         RayCastResult hit = rayCastFromCamera(1000.0f);
         if (hit.hit && hit.voxelMat == 6u) {
             std::cout << "Teleport Triggered\n";
@@ -4626,7 +4667,7 @@ void Game::update() {
         }
     }
 
-    if (actions["Pull"].wasJustReleased &&
+    if (keyBindings["Pull"].wasJustReleased &&
         skillTree.GetPage(3).skills[0].level > 0) {
 
         const float maxDistance = 1500.0f;
@@ -4707,10 +4748,10 @@ void Game::update() {
         }
     }
 
-    if (actions["ConvertToFluid"].wasJustReleased && skillTree.GetPage(1).skills[1].level > 0) {
+    if (keyBindings["ConvertToFluid"].wasJustReleased && skillTree.GetPage(1).skills[1].level > 0) {
         convertSolidWorldToType(characterController->getPosition(), 60.0f, 3);
     }
-    if (actions["ExpandFluid"].wasJustReleased && characterController->getState().isInFluid &&
+    if (keyBindings["ExpandFluid"].wasJustReleased && characterController->getState().isInFluid &&
         skillTree.GetPage(1).skills[4].level > 0) {
         convertEmptyWorldToMaterial(characterController->getPosition(), 90.0f,
                                     sampleMaterialAtWorld(chunkManager.get(), characterController->getPosition()));
@@ -4718,7 +4759,7 @@ void Game::update() {
     }
 
 
-if(actions["RollLeft"].wasJustPressed)
+if(keyBindings["RollLeft"].wasJustPressed)
 {
     RayCastResult hit = rayCastFromCamera(5.0f);
     glm::vec3 spellCenter = hit.hit ? hit.hitPosition :
@@ -5802,7 +5843,7 @@ bool Game::shouldKeepChunkResident(
         };
 
         for (int i = 0; i < 3; ++i) {
-            if (actions[names[i]].isHeld) return i;
+            if (keyBindings[names[i]].isHeld) return i;
         }
 
         return -1;
@@ -6553,8 +6594,8 @@ bool Game::shouldKeepChunkResident(
                            characterController->getState().isInFluid;
 
             if (canRoll) {
-                if (actions["RollLeft"].isHolding())  rollAmount += rollSpeedDeg * deltaTime;
-                if (actions["RollRight"].isHolding()) rollAmount -= rollSpeedDeg * deltaTime;
+                if (keyBindings["RollLeft"].isHolding())  rollAmount += rollSpeedDeg * deltaTime;
+                if (keyBindings["RollRight"].isHolding()) rollAmount -= rollSpeedDeg * deltaTime;
             }
 
             if (std::abs(rollAmount) > 1e-6f) {

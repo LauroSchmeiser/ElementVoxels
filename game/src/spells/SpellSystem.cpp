@@ -14,6 +14,16 @@
 
 namespace gl3 {
 
+    // PhysicsMeshData has no destructor, so its GL objects are freed by hand
+    static void releaseMeshBuffers(PhysicsMeshData& mesh) {
+        if (mesh.vao) glDeleteVertexArrays(1, &mesh.vao);
+        if (mesh.vbo) glDeleteBuffers(1, &mesh.vbo);
+        mesh.vao = 0;
+        mesh.vbo = 0;
+        mesh.vertexCount = 0;
+        mesh.isValid = false;
+    }
+
     static void configureSpellProbes(VoxelPhysicsManager& physics,
                                      VoxelPhysicsBody& body,
                                      const FormationParams& form)
@@ -148,6 +158,7 @@ namespace gl3 {
 
     void SpellSystem::clear() {
         std::lock_guard<std::mutex> lk(spellApplyMutex);
+        for (auto& spell : activeSpells) releaseMeshBuffers(spell.destruct.mesh);
         activeSpells.clear();
         animatedVoxels.clear();
         animatedVoxelIndexMap.clear();
@@ -635,10 +646,10 @@ namespace gl3 {
                     newlyArrivedIDs.push_back(id);
                 } else {
                     float distance = std::sqrt(distanceSq);
-                    float speed = voxel.animationSpeed;
-                    float slowdown = glm::clamp(distance * distance / 2.0f, 0.75f, 3.0f);
-                    voxel.velocity = (toTarget / (VOXEL_SIZE * CHUNK_SIZE)) * speed * slowdown * 4.0f;
-                    voxel.currentPos += voxel.velocity * dt;
+                    // Same speed for every voxel: far material takes longer to arrive
+                    constexpr float kVoxelFlightSpeed = 75.0f;
+                    voxel.velocity = (toTarget / distance) * kVoxelFlightSpeed;
+                    voxel.currentPos += (toTarget / distance) * std::min(kVoxelFlightSpeed * dt, distance);
                 }
             } else {
                 newlyArrivedIDs.push_back(id);
@@ -671,15 +682,21 @@ namespace gl3 {
 
             float arrivalRatio = total ? (float) arrivedCount / (float) total : 1.0f;
 
-            if (arrivalRatio >= 0.8f) {
-                if (!s.isPhysicsEnabled) {
-                    queueAsyncFormationCreation(s, 1.0f);
-                    queueSpellAnchor(s);
+            if (s.isPhysicsEnabled) {
+                if (arrivalRatio >= 0.8f) s.geometryCreated = true;
+            } else {
+                // Static constructs grow in a few steps as their voxels arrive
+                constexpr int kStages = 5;
+                const int stage = arrivedCount >= total
+                                  ? kStages
+                                  : static_cast<int>(arrivalRatio * kStages);
+                if (stage > s.growthStage) {
+                    s.growthStage = stage;
+                    queueAsyncFormationCreation(s, static_cast<float>(stage) / kStages);
                 }
-                s.geometryCreated = true;
-            } else if (arrivalRatio > 0.0005f) {
-                if (!s.isPhysicsEnabled) {
-                    queueAsyncFormationCreation(s, 1.0f);
+                if (stage >= kStages) {
+                    queueSpellAnchor(s);
+                    s.geometryCreated = true;
                 }
             }
         }
@@ -813,6 +830,7 @@ namespace gl3 {
         }
         spell.physicsMesh.isValid = false;
         spell.physicsMesh.vertexCount = 0;
+        releaseMeshBuffers(spell.destruct.mesh);
     }
 
     void SpellSystem::forceCleanupSpellAnimatedVoxels(gl3::SpellEffect &s) {
@@ -842,6 +860,10 @@ namespace gl3 {
             case FormationType::SPHERE:
                 paramsCopy.radius *= (arrivalRatio * 0.7f + 0.3f);
                 break;
+            case FormationType::HOLLOW_SPHERE:
+                paramsCopy.radius *= (arrivalRatio * 0.7f + 0.3f);
+                break;
+            case FormationType::SPEAR:
             case FormationType::PLATFORM:
             case FormationType::WALL:
             case FormationType::CUBE:
@@ -859,30 +881,19 @@ namespace gl3 {
 
         std::weak_ptr<SpellSystem> weakSelf = shared_from_this();
 
-        std::async(std::launch::async,
-                   [weakSelf, center, material, color, dominantType, paramsCopy]() mutable {
-                       // If SpellSystem was destroyed/reset -> do nothing
-                       auto self = weakSelf.lock();
-                       if (!self || self->isShuttingDown()) return;
+        WorldPlanet formation;
+        formation.worldPos = center;
+        formation.color = color;
+        formation.type = dominantType;
+        formation.radius = paramsCopy.getBoundingRadius();
 
-                       WorldPlanet formation;
-                       formation.worldPos = center;
-                       formation.color = color;
-                       formation.type = dominantType;
-                       formation.radius = paramsCopy.getBoundingRadius();
-
-                       if (self->ctx.mainThreadDispatcher) {
-                           // IMPORTANT: also avoid capturing raw `this` here
-                           self->ctx.mainThreadDispatcher(
-                                   [weakSelf, formation, material, paramsCopy]() mutable {
-                                       auto self2 = weakSelf.lock();
-                                       if (!self2 || self2->isShuttingDown()) return;
-                                       self2->carveFormationWithSDF(formation, material, paramsCopy);
-                                   }
-                           );
-                       }
-                   }
-        );
+        if (ctx.mainThreadDispatcher) {
+            ctx.mainThreadDispatcher([weakSelf, formation, material, paramsCopy]() mutable {
+                auto self = weakSelf.lock();
+                if (!self || self->isShuttingDown()) return;
+                self->carveFormationWithSDF(formation, material, paramsCopy);
+            });
+        }
     }
 
     void SpellSystem::queueAsyncPhysicsCreation(SpellEffect &s) {
@@ -1974,6 +1985,7 @@ namespace gl3 {
         TRACY_CPU_ZONE("CreateMeshData");
 
         if (vertices.empty()) {
+            releaseMeshBuffers(mesh);
             mesh.isValid = false;
             mesh.vertexCount = 0;
             return;

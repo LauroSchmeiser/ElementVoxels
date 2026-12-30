@@ -153,7 +153,7 @@ namespace gl3 {
 
         bool tryRebuildChunkMeshes(Chunk *chunk, int lod);
 
-        std::vector<OutVertexStd430> simplifyTriangleSoup(const OutVertexStd430 *soup, size_t n, size_t maxVerts);
+        static std::vector<OutVertexStd430> simplifyTriangleSoup(const OutVertexStd430 *soup, size_t n, size_t maxVerts);
     };
 
 }

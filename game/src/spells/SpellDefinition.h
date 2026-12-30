@@ -44,7 +44,7 @@ namespace gl3 {
                                        }};
 
         float massBias = 0.0f;
-        float scale = 0.5f;
+        float scale = 1.0f;
         int copies = 3;
         int radialCopies = 10;
         RadialDirection radialDirection = RadialDirection::Outward;
@@ -114,10 +114,21 @@ namespace gl3 {
     inline int spellVoxelLimit(float boundingRadius, float costScale) {
         const float voxelVolume = VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
         const float base = std::pow(boundingRadius, 4.0f) / voxelVolume;
-        const int limited = static_cast<int>(std::clamp(base, 10.0f, 500.0f));
+        // Above 500 the cost keeps rising with size, more gently, up to 4000
+        constexpr float kKnee = 500.0f;
+        const float kneeRadius = std::pow(kKnee * voxelVolume, 0.25f);
+        const float grown = base <= kKnee ? base
+                                          : kKnee * std::pow(boundingRadius / kneeRadius, 1.5f);
+        const int limited = static_cast<int>(std::clamp(grown, 10.0f, 4000.0f));
         return std::max(
                 4,
                 static_cast<int>(limited * std::clamp(costScale, 0.05f, 1.0f)));
+    }
+
+    // Cost of one cast. A capped spear still pays for its extra hardness and pierce.
+    inline int spellVoxelCost(const FormationParams& form, float costScale) {
+        const int base = spellVoxelLimit(form.getBoundingRadius(), costScale);
+        return std::min(4000, static_cast<int>(base * std::sqrt(form.pierceMultiplier)));
     }
 
     inline void clampFormationSize(FormationParams& form) {
