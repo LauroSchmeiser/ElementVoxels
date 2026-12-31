@@ -125,11 +125,12 @@ namespace gl3 {
 
         // --- Generate planet transforms ---
         struct WorldPlanet {
-            glm::vec3 worldPos;   // world-space center
-            float radius;         // world-space radius
+            glm::vec3 worldPos;
+            float radius;
             glm::vec3 color;
-            int type = 0; // 1=rock, 2=lava, 3=water
+            int type = 0;
             int material = 0;
+            glm::vec3 halfExtents{0.0f};
         };
 
         struct Plane {
@@ -341,6 +342,9 @@ namespace gl3 {
         void setupCamera();
 
         glm::vec3 generateChunks();
+        std::vector<WorldPlanet> buildSandboxArenaPlanets() const;
+        void renderSandboxPanel();
+        void spawnSandboxEnemy(const EnemyArchetype& type);
 
         void setupVEffects();
 
@@ -532,6 +536,8 @@ namespace gl3 {
     public:
         ///Scenes
         void requestSceneChange(SceneId id) { sceneManager.requestChange(id); }
+        void setSandboxMode(bool enabled) { sandboxMode = enabled; }
+        bool isSandboxMode() const { return sandboxMode; }
 
         bool isGameplayInitialized() const { return gameplayInitialized; }
 
@@ -813,6 +819,7 @@ namespace gl3 {
         GLuint spellHeatTrailVAO = 0;
 
         WaveManager waveManager;
+        bool sandboxMode = false;
 
         void alignCameraRollToUp(const glm::vec3 &targetUp, float dt);
 

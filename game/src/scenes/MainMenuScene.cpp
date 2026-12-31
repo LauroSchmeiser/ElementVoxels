@@ -80,7 +80,7 @@ namespace gl3 {
 
 
         const float panelW = 960.0f;
-        const float panelH = 620.0f;
+        const float panelH = 740.0f;
 
         ImGui::SetNextWindowPos(ImVec2((display.x - panelW) * 0.5f, (display.y - panelH) * 0.72f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_Always);
@@ -120,7 +120,18 @@ namespace gl3 {
                 ImGui::SetCursorPosX((panelW - btnSize.x) * 0.5f);
                 if (DrawTexturedMenuButton("btn_start", "Start Game",
                                            (ImTextureID)(intptr_t)startBtnTex, btnSize)) {
+                    game.setSandboxMode(false);
                     g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
+                    game.requestSceneChange(SceneId::Loading);
+                }
+
+                ImGui::Dummy(ImVec2(0.0f, 18.0f));
+
+                ImGui::SetCursorPosX((panelW - btnSize.x) * 0.5f);
+                if (DrawTexturedMenuButton("btn_sandbox", "Sandbox",
+                                           (ImTextureID)(intptr_t)startBtnTex, btnSize)) {
+                    g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
+                    game.setSandboxMode(true);
                     game.requestSceneChange(SceneId::Loading);
                 }
 

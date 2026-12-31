@@ -66,6 +66,12 @@ namespace gl3 {
         bool isWaveActive() const { return waveActive; }
         bool isBossWave() const { return bossWaveActive; }
 
+        std::vector<EnemyArchetype> availableEnemyTypes() {
+            std::vector<EnemyArchetype> types;
+            fillEnemyList(types);
+            return types;
+        }
+
         WaveMode getCurrentWaveMode() const {
             return currentWaveMode;
         }

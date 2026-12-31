@@ -939,7 +939,8 @@ namespace gl3 {
         }
 
         //std::cout<<waveManager.isWaveActive()<<" wave active!\n";
-        if (enemyManager && waveManager.isWaveActive()) {
+        if (!waveManager.isWaveActive() && !sandboxMode) {
+            bool hasLivingEnemies = false;
             waveManager.update(deltaTime, cameraPos);
         }
 
@@ -1509,6 +1510,10 @@ namespace gl3 {
     {
         // HUD + pause menu overlay
         imguiLayer.beginFrame();
+
+        if (sandboxMode && !paused) {
+            renderSandboxPanel();
+        }
 
         {
             static float displayedFps = 0.0f;
@@ -3478,6 +3483,10 @@ namespace gl3 {
         size_t solidVoxels = 0;
 
         // DEBUG: Track how many chunks we create
+        if (sandboxMode) {
+            worldPlanets = buildSandboxArenaPlanets();
+        }
+
         std::unordered_set<ChunkCoord, ChunkCoordHash> createdChunks;
 
         for (const auto &planet: worldPlanets) {
@@ -3510,8 +3519,13 @@ namespace gl3 {
                                     glm::vec3 worldPos = chunkOrigin + glm::vec3(lx, ly, lz) * VOXEL_SIZE;
                                     float dist = glm::distance(worldPos, planet.worldPos);
 
-                                    // Calculate this planet's SDF value
-                                    float planetDensity = planet.radius - dist; // Positive inside, negative outside
+                                    float planetDensity = planet.radius - dist;
+                                    if (planet.halfExtents != glm::vec3(0.0f)) {
+                                        const glm::vec3 q = glm::abs(worldPos - planet.worldPos);
+                                        planetDensity = glm::min(planet.halfExtents.x - q.x,
+                                                                 glm::min(planet.halfExtents.y - q.y,
+                                                                          planet.halfExtents.z - q.z));
+                                    }
 
                                     Voxel& vox = chunk->voxels(lx,ly,lz);
 
@@ -3570,7 +3584,101 @@ namespace gl3 {
             }
         });
 
-        return spawnPosition;
+        return sandboxMode ? glm::vec3(0.0f, 30.0f, -60.0f) : spawnPosition;
+    }
+
+    std::vector<Game::WorldPlanet> Game::buildSandboxArenaPlanets() const
+    {
+        std::vector<WorldPlanet> planets;
+
+        auto box = [&](glm::vec3 center, glm::vec3 halfExtents, int type, int material, glm::vec3 color) {
+            WorldPlanet p;
+            p.worldPos = center;
+            p.halfExtents = halfExtents;
+            p.radius = glm::max(halfExtents.x, glm::max(halfExtents.y, halfExtents.z));
+            p.type = type;
+            p.material = material;
+            p.color = color;
+            planets.push_back(p);
+        };
+        auto sphere = [&](glm::vec3 center, float radius, int type, int material, glm::vec3 color) {
+            WorldPlanet p;
+            p.worldPos = center;
+            p.radius = radius;
+            p.type = type;
+            p.material = material;
+            p.color = color;
+            planets.push_back(p);
+        };
+
+        box({0.0f, -30.0f, 0.0f}, {240.0f, 30.0f, 240.0f}, 1, 0, {0.55f, 0.55f, 0.6f});
+
+        sphere({-150.0f, 0.0f, -150.0f}, 24.0f, 1, 1, {0.45f, 0.3f, 0.2f});
+        sphere({-100.0f, 0.0f, -150.0f}, 24.0f, 1, 2, {0.9f, 0.8f, 0.5f});
+        sphere({-50.0f, 0.0f, -150.0f}, 24.0f, 1, 3, {0.6f, 0.6f, 0.6f});
+        sphere({0.0f, 0.0f, -150.0f}, 24.0f, 1, 5, {0.7f, 0.7f, 0.75f});
+        sphere({50.0f, 0.0f, -150.0f}, 24.0f, 1, 6, {0.6f, 0.3f, 0.9f});
+        sphere({100.0f, 0.0f, -150.0f}, 24.0f, 1, 9, {1.0f, 0.4f, 0.1f});
+
+        box({0.0f, 40.0f, 120.0f}, {60.0f, 40.0f, 6.0f}, 1, 3, {0.5f, 0.5f, 0.5f});
+        box({-100.0f, 40.0f, 60.0f}, {8.0f, 40.0f, 8.0f}, 1, 5, {0.7f, 0.7f, 0.75f});
+        box({-80.0f, 40.0f, 60.0f}, {8.0f, 40.0f, 8.0f}, 1, 5, {0.7f, 0.7f, 0.75f});
+        box({-60.0f, 40.0f, 60.0f}, {8.0f, 40.0f, 8.0f}, 1, 5, {0.7f, 0.7f, 0.75f});
+
+        sphere({60.0f, 20.0f, 40.0f}, 20.0f, 1, 0, {0.55f, 0.55f, 0.6f});
+
+        WorldPlanet water;
+        water.worldPos = {120.0f, 0.0f, -60.0f};
+        water.radius = 30.0f;
+        water.type = 3;
+        water.material = 4;
+        water.color = {0.0f, 0.6f, 0.9f};
+        planets.push_back(water);
+
+        return planets;
+    }
+
+    void Game::spawnSandboxEnemy(const EnemyArchetype& type)
+    {
+        if (!enemyManager) return;
+        enemyManager->spawn(type, cameraPos + getCameraFront() * 40.0f);
+    }
+
+    void Game::renderSandboxPanel()
+    {
+        ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Sandbox")) {
+            ImGui::TextUnformatted("Spawn enemy 40 units ahead:");
+            for (const auto& type : waveManager.availableEnemyTypes()) {
+                if (ImGui::Button(type.name)) {
+                    spawnSandboxEnemy(type);
+                }
+            }
+
+            ImGui::Separator();
+            if (ImGui::Button("Clear enemies") && enemyManager) {
+                std::vector<uint64_t> ids;
+                for (const auto& e : enemyManager->all()) {
+                    if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
+                        ids.push_back(e.inst.bodyId);
+                    }
+                }
+                for (uint64_t id : ids) {
+                    enemyManager->destroyEnemy(id);
+                }
+            }
+            if (ImGui::Button("Reset arena")) {
+                setPaused(false);
+                requestSceneChange(SceneId::Loading);
+            }
+            if (ImGui::Button("Back to main menu")) {
+                sandboxMode = false;
+                setPaused(false);
+                requestSceneChange(SceneId::MainMenu);
+                g_SoundManager.playMusic(SoundID::MainMenuTheme, true, 1.0f);
+            }
+        }
+        ImGui::End();
     }
 
     void Game::setupImpactEffects()
