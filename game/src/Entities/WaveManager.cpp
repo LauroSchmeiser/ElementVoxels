@@ -32,7 +32,7 @@ namespace gl3 {
         uint32_t aliveCount = 0;
 
         for (auto& e : allEnemies) {
-            if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
+            if (enemyManager->countsAsEnemy(e)) {
                 aliveCount++;
 
                 // Track boss
@@ -252,9 +252,12 @@ namespace gl3 {
         };
 
         const float hp = config.enemyBaseHealth;
+        EnemyArchetype worm = make("Worm", hp * 2, 20.0f, 50.0f, 4.5f, {0.0f, 0.0f, 0.0f}, 3);
+        worm.isWorm = true;
         return {
                 make("Basic", hp * 2, 10.0f, 50.0f, 2.5f, {4.0f, 0.0f, 0.0f}, 1),
                 make("Dasher", hp, 50.0f, 10.0f, 2.0f, {0.0f, 3.0f, 0.0f}, 2),
+                worm,
                 make("Consumer", hp * 3, 30.0f, 10.0f, 4.0f, {6.0f, 10.0f, 0.0f}, 3),
                 make("Burrower", hp * 3, 20.0f, 10.0f, 3.0f, {0.0f, 6.0f, 0.0f}, 2),
                 make("Water", hp * 3, 20.0f, 10.0f, 3.0f, {4.0f, 0.0f, 0.0f}, 2)
@@ -267,7 +270,7 @@ namespace gl3 {
             return;
 
         std::vector<EnemyArchetype> enemyTypes = availableEnemyTypes();
-        enemyTypes.resize(currentWave > BOSS_WAVE_INTERVAL ? 3 : 2);
+        enemyTypes.resize(currentWave > BOSS_WAVE_INTERVAL ? 4 : 3);
 
         while (config.currentBudget < config.enemyBudget)
         {

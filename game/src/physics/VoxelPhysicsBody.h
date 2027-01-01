@@ -40,6 +40,7 @@ namespace gl3 {
     SpellEffect* ownerSpell = nullptr;
 
     uint64_t id = 0;
+    uint64_t wormGroup = 0;
     uint64_t multicastGroup = 0;
     float groupCollisionGrace = 0.0f;
 

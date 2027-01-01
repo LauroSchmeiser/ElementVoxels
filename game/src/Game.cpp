@@ -3,6 +3,8 @@
 #include <random>
 #include <iostream>
 #include <map>
+#include <set>
+#include <tuple>
 #include "Assets.h"
 #include "rendering/Shader.h"
 #include "rendering/marchingTables.h"
@@ -733,6 +735,7 @@ namespace gl3 {
                 [this](gl3::VoxelPhysicsBody* body, const glm::vec3& from, const glm::vec3& to)
                 {
                     if (!body) return;
+                    if (enemyManager) enemyManager->onWormStep(body, from, to);
                     if (body->ownerSpell &&
                         body->ownerSpell->formationParams.type == FormationType::SPEAR &&
                         body->useAxisProbes && !body->shattered) {
@@ -3757,7 +3760,7 @@ namespace gl3 {
             planets.push_back(p);
         };
 
-        box({0.0f, -30.0f, 0.0f}, {240.0f, 30.0f, 240.0f}, 1, 0, {0.55f, 0.55f, 0.6f});
+        box({0.0f, -30.0f, 0.0f}, {440.0f, 30.0f, 440.0f}, 1, 0, {0.55f, 0.55f, 0.6f});
 
         sphere({-150.0f, 0.0f, -150.0f}, 24.0f, 1, 1, {0.45f, 0.3f, 0.2f});
         sphere({-100.0f, 0.0f, -150.0f}, 24.0f, 1, 2, {0.9f, 0.8f, 0.5f});
@@ -3888,7 +3891,7 @@ namespace gl3 {
         snapshot.enemiesSpawned = tutorialEnemiesSpawned;
         if (enemyManager) {
             for (const auto& e : enemyManager->all()) {
-                if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
+                if (enemyManager->countsAsEnemy(e)) {
                     ++snapshot.aliveEnemies;
                 }
             }
@@ -8046,7 +8049,62 @@ bool Game::shouldKeepChunkResident(
             else       d.convertWorld = true;
         }
 
+
         return d;
+    }
+
+    uint64_t Game::digWormTerrain(const glm::vec3& from, const glm::vec3& to, float radius)
+    {
+        if (!chunkManager || radius <= 0.0f) return 0;
+        const float chunkSize = CHUNK_SIZE * VOXEL_SIZE;
+        const glm::vec3 lower = glm::min(from, to) - glm::vec3(radius);
+        const glm::vec3 upper = glm::max(from, to) + glm::vec3(radius);
+        const glm::ivec3 first = glm::ivec3(glm::ceil(lower / chunkSize)) - glm::ivec3(1);
+        const glm::ivec3 last = glm::ivec3(glm::floor(upper / chunkSize));
+        const glm::vec3 delta = to - from;
+        const float lengthSquared = glm::dot(delta, delta);
+        std::set<std::tuple<int, int, int>> consumed;
+        std::vector<ChunkCoord> modified;
+        for (int cx = first.x; cx <= last.x; ++cx)
+            for (int cy = first.y; cy <= last.y; ++cy)
+                for (int cz = first.z; cz <= last.z; ++cz) {
+                    const ChunkCoord coord{cx, cy, cz};
+                    Chunk* chunk = chunkManager->getChunk(coord);
+                    if (!chunk || chunk->isCleared || !chunk->voxelData) continue;
+                    const glm::vec3 origin = chunkManager->getChunkMin(coord);
+                    const glm::ivec3 lo = glm::max(glm::ivec3(0),
+                                                   glm::ivec3(glm::ceil((lower - origin) / VOXEL_SIZE)));
+                    const glm::ivec3 hi = glm::min(glm::ivec3(CHUNK_SIZE),
+                                                   glm::ivec3(glm::floor((upper - origin) / VOXEL_SIZE)));
+                    bool changed = false;
+                    for (int x = lo.x; x <= hi.x; ++x)
+                        for (int y = lo.y; y <= hi.y; ++y)
+                            for (int z = lo.z; z <= hi.z; ++z) {
+                                Voxel& voxel = chunk->voxels(x, y, z);
+                                if (voxel.type != 1u && voxel.type != 2u) continue;
+                                const glm::vec3 point = origin + glm::vec3(x, y, z) * VOXEL_SIZE;
+                                const float t = lengthSquared > 1e-12f
+                                                ? glm::clamp(glm::dot(point - from, delta) / lengthSquared, 0.0f, 1.0f)
+                                                : 0.0f;
+                                const float cut = glm::length(point - (from + t * delta)) - radius;
+                                if (cut >= 0.0f || cut >= voxel.density) continue;
+                                if (voxel.density >= 0.0f && voxel.material == 7u)
+                                    consumed.emplace(cx * CHUNK_SIZE + x,
+                                                     cy * CHUNK_SIZE + y,
+                                                     cz * CHUNK_SIZE + z);
+                                voxel.density = cut;
+                                if (voxel.density < -0.5f) voxel.type = 0u;
+                                changed = true;
+                            }
+                    if (changed) {
+                        chunk->meshDirty = true;
+                        chunk->lightingDirty = true;
+                        chunk->updateTypeFlags();
+                        modified.push_back(coord);
+                    }
+                }
+        for (const ChunkCoord& coord : modified) markChunkModified(coord);
+        return static_cast<uint64_t>(consumed.size());
     }
 
     void Game::convertWorldToMaterial(const glm::vec3& center, float radius, uint32_t material)

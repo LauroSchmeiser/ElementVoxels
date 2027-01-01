@@ -753,6 +753,8 @@ namespace gl3 {
                 VoxelPhysicsBody* bodyA = activeBodies[a];
                 VoxelPhysicsBody* bodyB = activeBodies[b];
 
+                if (bodyA->wormGroup != 0 && bodyA->wormGroup == bodyB->wormGroup) continue;
+
                 if (bodyA->isAnchor || bodyB->isAnchor) {
                     if (bodyA->isAnchor && bodyB->isAnchor) continue;
                     VoxelPhysicsBody& anchor = bodyA->isAnchor ? *bodyA : *bodyB;

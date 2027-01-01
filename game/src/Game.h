@@ -85,6 +85,7 @@ namespace gl3 {
                                    const std::vector<glm::vec3> &colors,
                                    const std::vector<glm::vec2> &uvs,
                                    const std::vector<uint32_t> &flags);
+        uint64_t digWormTerrain(const glm::vec3& from, const glm::vec3& to, float radius);
 
     private:
         ////basics (private):
@@ -470,7 +471,7 @@ namespace gl3 {
         // World-Variables:
         const int DIM = CHUNK_SIZE + 2; //Chunk Size with a bit off padding for marching cubes
         size_t voxelCount = DIM * DIM * DIM;
-        static constexpr int RenderingRange = 25;
+        static constexpr int RenderingRange = 45;
         static constexpr int chunkDist = VOXEL_SIZE * CHUNK_SIZE;
         float lodStep = RenderingRange / 4.0;
         float lodDistance1 = chunkDist * lodStep;

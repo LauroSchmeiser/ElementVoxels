@@ -13,6 +13,37 @@ namespace gl3 {
     }
 
     EnemyRuntime& EnemyManager::spawn(const EnemyArchetype& type, const glm::vec3& pos) {
+        const uint64_t headId = spawnOne(type, pos).inst.id;
+        if (!type.isWorm) return *findByEnemyId(headId);
+
+        constexpr int initialSegments = 6;
+        const float spacing = type.radius * 1.65f;
+        uint64_t previousId = headId;
+        for (int i = 1; i < initialSegments; ++i) {
+            const glm::vec3 position = pos - glm::vec3(spacing * i, 0.0f, 0.0f);
+            const uint64_t id = spawnOne(type, position).inst.id;
+            findByEnemyId(previousId)->wormNext = id;
+            findByEnemyId(id)->wormPrevious = previousId;
+            previousId = id;
+        }
+        uint64_t id = headId;
+        while (EnemyRuntime* segment = findByEnemyId(id)) {
+            for (int i = 0; i <= 3; ++i)
+                segment->wormTrail.push_back(segment->inst.position - glm::vec3(spacing * i, 0.0f, 0.0f));
+            id = segment->wormNext;
+        }
+        updateWormGroup(headId);
+        if (game) {
+            EnemyRuntime* head = findByEnemyId(headId);
+            const float radius = head->inst.body ? head->inst.body->radius : type.radius + 0.5f;
+            head->wormMeat += game->digWormTerrain(
+                    pos - glm::vec3(spacing * (initialSegments - 1), 0.0f, 0.0f),
+                    pos, radius + 1.5f * VOXEL_SIZE);
+        }
+        return *findByEnemyId(headId);
+    }
+
+    EnemyRuntime& EnemyManager::spawnOne(const EnemyArchetype& type, const glm::vec3& pos) {
         EnemyRuntime e;
         e.inst.id = nextId++;
         e.inst.type = type;
@@ -50,7 +81,7 @@ namespace gl3 {
 
         std::mt19937 rng(std::random_device{}());
         std::uniform_real_distribution<float> distDir(-1.0f, 1.0f);
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; !type.isWorm && i < 10; ++i) {
             glm::vec3 dir = glm::normalize(glm::vec3(distDir(rng),distDir(rng),distDir(rng)));
 
             glm::vec3 root = centerLocal + dir * (type.radius * 0.95f);
@@ -61,10 +92,10 @@ namespace gl3 {
                 rerollCount++;
                 continue;
             }
-
             const int segments = 8;
             for (int s = 0; s < segments; ++s) {
                 float t = float(s) / float(segments - 1);
+
 
                 float dist = glm::mix(type.radius * 0.20f, type.radius * 1.15f, t);
                 float segRadius = glm::mix(type.radius * 0.30f, type.radius * 0.20f, t);
@@ -117,9 +148,24 @@ namespace gl3 {
         //e.inst.body->userData = nullptr;
     }
 
+
     void EnemyManager::update(float dt, const glm::vec3& playerPos) {
         for (size_t i = 0; i < enemies.size(); /*manual*/) {
             EnemyRuntime& e = enemies[i];
+
+            if (e.inst.type.isWorm) {
+                updateWormSegment(e, dt, playerPos);
+                rebuildMeshIfNeeded(e);
+                size_t totalVerts = 0;
+                for (const auto& part : e.renderParts) totalVerts += part.mesh.vertexCount;
+                if (e.inst.hp <= 0.0f || totalVerts < 10) {
+                    g_SoundManager.playSound(SoundID::Crunch);
+                    destroyEnemy(e.inst.bodyId);
+                    continue;
+                }
+                ++i;
+                continue;
+            }
 
             glm::vec3 toPlayer = playerPos - e.inst.position;
             float distToPlayer = glm::length(toPlayer);
@@ -235,6 +281,146 @@ namespace gl3 {
 
             ++i;
         }
+        growWorms();
+    }
+
+    EnemyRuntime* EnemyManager::findByEnemyId(uint64_t id) {
+        if (id == 0) return nullptr;
+        for (auto& e : enemies) {
+            if (e.inst.id == id) return &e;
+        }
+        return nullptr;
+    }
+
+    bool EnemyManager::countsAsEnemy(const EnemyRuntime& e) const {
+        if (e.inst.hp <= 0.0f || e.inst.pendingRemoval) return false;
+        if (!e.inst.type.isWorm || e.wormPrevious == 0) return true;
+        for (const auto& previous : enemies) {
+            if (previous.inst.id == e.wormPrevious)
+                return previous.inst.hp <= 0.0f || previous.inst.pendingRemoval;
+        }
+        return true;
+    }
+
+    void EnemyManager::updateWormGroup(uint64_t headId) {
+        uint64_t id = headId;
+        while (EnemyRuntime* e = findByEnemyId(id)) {
+            if (e->inst.body) e->inst.body->wormGroup = headId;
+            id = e->wormNext;
+        }
+    }
+
+    void EnemyManager::onWormStep(VoxelPhysicsBody* body, const glm::vec3& from, const glm::vec3& to) {
+        if (!body || !game) return;
+        EnemyRuntime* e = findByBodyId(body->id);
+        if (!e || !e->inst.type.isWorm || e->wormPrevious != 0 || e->inst.hp <= 0.0f) return;
+        e->wormMeat += game->digWormTerrain(from, to, body->radius + 1.5f * VOXEL_SIZE);
+    }
+
+    void EnemyManager::updateWormSegment(EnemyRuntime& e, float dt, const glm::vec3& playerPos) {
+        if (!e.inst.body) {
+            e.inst.hp = 0.0f;
+            return;
+        }
+        e.inst.position = e.inst.body->position;
+        if (dt <= 0.0f || e.inst.hp <= 0.0f) return;
+        if (game && game->getSkillTree().GetPage(1).skills[5].level > 0 &&
+            Game::sampleTypeAtWorld(chunkMgr, e.inst.position) == 3u)
+            e.inst.hp -= 2.0f * dt;
+
+        const float spacing = e.inst.type.radius * 1.65f;
+        if (e.wormTrail.empty() ||
+            glm::distance(e.wormTrail.front(), e.inst.position) >= 0.5f * VOXEL_SIZE)
+            e.wormTrail.push_front(e.inst.position);
+        float trailLength = 0.0f;
+        for (size_t i = 1; i < e.wormTrail.size(); ++i) {
+            trailLength += glm::distance(e.wormTrail[i - 1], e.wormTrail[i]);
+            if (trailLength > spacing * 3.0f) {
+                e.wormTrail.erase(e.wormTrail.begin() + i + 1, e.wormTrail.end());
+                break;
+            }
+        }
+
+        glm::vec3 direction = e.wormHeading;
+        if (e.wormPrevious == 0) {
+            const glm::vec3 target = playerPos - e.inst.position;
+            if (glm::length(target) > 0.001f) {
+                const glm::vec3 desired = glm::normalize(target);
+                const float angle = std::acos(glm::clamp(glm::dot(direction, desired), -1.0f, 1.0f));
+                if (angle > 0.0001f) {
+                    constexpr float turnRate = 0.55f;
+                    const glm::quat turn = rotateFromTo(direction, desired);
+                    direction = glm::normalize(glm::slerp(glm::quat(1, 0, 0, 0), turn,
+                                                          glm::min(1.0f, turnRate * dt / angle)) * direction);
+                }
+            }
+            e.inst.body->velocity = direction * e.inst.type.moveSpeed + e.pullVelocity;
+        } else if (EnemyRuntime* previous = findByEnemyId(e.wormPrevious)) {
+            glm::vec3 target = previous->inst.body
+                               ? previous->inst.body->position : previous->inst.position;
+            float remaining = spacing;
+            for (const glm::vec3& point : previous->wormTrail) {
+                const glm::vec3 segment = point - target;
+                const float length = glm::length(segment);
+                if (length >= remaining && length > 0.001f) {
+                    target += segment * (remaining / length);
+                    remaining = 0.0f;
+                    break;
+                }
+                target = point;
+                remaining -= length;
+            }
+            const glm::vec3 delta = target - e.inst.position;
+            const float distance = glm::length(delta);
+            if (distance > 0.001f) direction = delta / distance;
+            const float speed = glm::clamp(distance * 4.0f,
+                                           0.0f, e.inst.type.moveSpeed * 2.0f);
+            e.inst.body->velocity = direction * speed + e.pullVelocity;
+        }
+        e.pullVelocity *= std::exp(-4.0f * dt);
+        e.wormHeading = direction;
+        e.inst.rotation = rotateFromTo(glm::vec3(1, 0, 0), direction);
+        e.inst.body->orientation = e.inst.rotation;
+        e.inst.body->angularVelocity = glm::vec3(0.0f);
+    }
+
+    void EnemyManager::growWorms() {
+        constexpr uint64_t meatPerSegment = 100;
+        constexpr size_t maxSegments = 24;
+        std::vector<uint64_t> heads;
+        for (const auto& e : enemies) {
+            if (e.inst.type.isWorm && e.wormPrevious == 0 && e.inst.hp > 0.0f)
+                heads.push_back(e.inst.id);
+        }
+        for (uint64_t headId : heads) {
+            EnemyRuntime* head = findByEnemyId(headId);
+            if (!head) continue;
+            uint64_t tailId = headId;
+            size_t count = 1;
+            while (EnemyRuntime* tail = findByEnemyId(tailId)) {
+                if (tail->wormNext == 0) break;
+                tailId = tail->wormNext;
+                ++count;
+            }
+            while (count < maxSegments && head->wormMeat >= meatPerSegment) {
+                EnemyRuntime* tail = findByEnemyId(tailId);
+                if (!tail) break;
+                const EnemyArchetype type = tail->inst.type;
+                const glm::vec3 heading = tail->wormHeading;
+                const glm::vec3 position = tail->inst.body ? tail->inst.body->position : tail->inst.position;
+                const uint64_t id = spawnOne(type, position).inst.id;
+                tail = findByEnemyId(tailId);
+                head = findByEnemyId(headId);
+                EnemyRuntime* added = findByEnemyId(id);
+                tail->wormNext = id;
+                added->wormPrevious = tailId;
+                added->wormHeading = heading;
+                if (added->inst.body) added->inst.body->wormGroup = headId;
+                head->wormMeat -= meatPerSegment;
+                tailId = id;
+                ++count;
+            }
+        }
     }
 
     glm::quat EnemyManager::rotateFromTo(const glm::vec3& from, const glm::vec3& to)
@@ -268,7 +454,13 @@ namespace gl3 {
         EnemyRuntime* e = findByBodyId(enemyId);
         if (!e) return;
 
-        glm::vec3 hitLocal = hitWorldPos - e->inst.position;
+        const glm::vec3 origin = e->inst.type.isWorm && e->inst.body
+                                 ? e->inst.body->position : e->inst.position;
+        glm::vec3 hitLocal = hitWorldPos - origin;
+        if (e->inst.type.isWorm) {
+            const glm::quat rotation = e->inst.body ? e->inst.body->orientation : e->inst.rotation;
+            hitLocal = glm::inverse(rotation) * hitLocal;
+        }
         glm::vec3 volumeCenterLocal = glm::vec3(16, 16, 16) * VOXEL_SIZE;
         glm::vec3 carveCenter = hitLocal + volumeCenterLocal;
 
@@ -352,6 +544,17 @@ namespace gl3 {
         }
 
         EnemyRuntime& enemy = *it;
+
+        if (enemy.inst.type.isWorm) {
+            const uint64_t previousId = enemy.wormPrevious;
+            const uint64_t nextId = enemy.wormNext;
+            if (EnemyRuntime* previous = findByEnemyId(previousId)) previous->wormNext = 0;
+            if (EnemyRuntime* next = findByEnemyId(nextId)) {
+                next->wormPrevious = 0;
+                next->wormMeat = previousId == 0 ? enemy.wormMeat : 0;
+                updateWormGroup(nextId);
+            }
+        }
 
         std::cout << "destroy Enemy\n";
 

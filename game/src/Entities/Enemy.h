@@ -35,6 +35,7 @@ namespace gl3 {
 
         float radius = 2.5f * VOXEL_SIZE;
         int32_t weight = 1;
+        bool isWorm = false;
     };
 
     struct EnemyInstance {

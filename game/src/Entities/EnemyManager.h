@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include <memory>
+#include <deque>
 
 #include "Enemy.h"
 #include "EnemyVoxelVolume.h"
@@ -25,6 +26,11 @@ namespace gl3 {
         gl3::LocalVoxelVolume volume;
         std::vector<EnemyRenderPart> renderParts;
         glm::vec3 pullVelocity{0.0f};
+        uint64_t wormPrevious = 0;
+        uint64_t wormNext = 0;
+        uint64_t wormMeat = 0;
+        glm::vec3 wormHeading{1.0f, 0.0f, 0.0f};
+        std::deque<glm::vec3> wormTrail;
     };
 
     struct RayCastResult {
@@ -42,6 +48,8 @@ namespace gl3 {
         EnemyRuntime& spawn(const EnemyArchetype& type, const glm::vec3& pos);
 
         void update(float dt, const glm::vec3& playerPos);
+        void onWormStep(VoxelPhysicsBody* body, const glm::vec3& from, const glm::vec3& to);
+        bool countsAsEnemy(const EnemyRuntime& e) const;
 
         // damage API
         void applyDamageSphere(uint64_t enemyId,
@@ -90,9 +98,15 @@ namespace gl3 {
 
         void setEnemyDamageCallback(EnemyDamageCallback cb) { enemyDamageCallback = cb; }
 
+
     private:
         Game* game = nullptr;
         void ensurePhysicsBody(EnemyRuntime& e);
+        EnemyRuntime& spawnOne(const EnemyArchetype& type, const glm::vec3& pos);
+        EnemyRuntime* findByEnemyId(uint64_t id);
+        void updateWormSegment(EnemyRuntime& e, float dt, const glm::vec3& playerPos);
+        void growWorms();
+        void updateWormGroup(uint64_t headId);
         void rebuildMeshIfNeeded(EnemyRuntime& e);
         RayCastResult rayCastFromPosition(glm::vec3 position,  glm::vec3 direction, float maxDistance = 1000.0f);
 
