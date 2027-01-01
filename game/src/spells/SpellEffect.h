@@ -16,7 +16,8 @@ struct AnimatedVoxel {
     glm::vec3 color;
     uint32_t material = 0;
     float size = 0.25f;
-    float fade = 0.15f;
+    float fade = 0.0f;
+    float fadeSeconds = 0.4f;
     bool isAnimating = false;
     bool hasArrived = false;
 };

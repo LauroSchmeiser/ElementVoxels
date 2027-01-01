@@ -138,6 +138,18 @@ namespace gl3 {
         }
     }
 
+    // Fluid spells are built from fluid voxels only, solid spells from solids only
+    static bool isSourceVoxel(const Voxel& v, const SpellCastRequest& req)
+    {
+        const bool reserved = req.preserveFormation && v.material >= 20;
+        if (req.baseFormationParams.fluid)
+            return v.type == 3 && v.hasFluid() && !reserved;   // fluid has density < 0
+
+        if (!v.isSolid() || v.type == 3 || reserved) return false;
+        if (req.preserveFormation && v.density < 0.0f) return false;
+        return (req.allowedTypeMask & (1u << v.type)) != 0;
+    }
+
     static inline size_t linearIndex(int x, int y, int z)
     {
         const int dim = CHUNK_SIZE + 1;
@@ -220,13 +232,8 @@ namespace gl3 {
                         for (int z = startZ; z <= endZ && !resolvedMaterial.has_value(); ++z)
                         {
                             const Voxel& v = cs.voxelsLinear[linearIndex(x,y,z)];
-                            if (!v.isSolid()) continue;
-                            if (req.preserveFormation &&
-                                (v.density < 0.0f || v.material >= 20)) {
-                                continue;
-                            }
+                            if (!isSourceVoxel(v, req)) continue;
                             if (excluded.find(v.material) != excluded.end()) continue;
-                            if (!(req.allowedTypeMask & (1u << v.type))) continue;
 
                             glm::vec3 worldPos = chunkMin + glm::vec3((float)x, (float)y, (float)z) * VOXEL_SIZE;
                             glm::vec3 diff = worldPos - req.center;
@@ -277,13 +284,8 @@ namespace gl3 {
                         for (int z = startZ; z <= endZ; ++z)
                         {
                             const Voxel& v = cs.voxelsLinear[linearIndex(x,y,z)];
-                            if (!v.isSolid()) continue;
-                            if (req.preserveFormation &&
-                                (v.density < 0.0f || v.material >= 20)) {
-                                continue;
-                            }
+                            if (!isSourceVoxel(v, req)) continue;
                             if (v.material != resolvedMaterial) continue;
-                            if (!(req.allowedTypeMask & (1u << v.type))) continue;
 
                             glm::vec3 worldPos = chunkMin + glm::vec3((float)x, (float)y, (float)z) * VOXEL_SIZE;
                             glm::vec3 diff = worldPos - req.center;

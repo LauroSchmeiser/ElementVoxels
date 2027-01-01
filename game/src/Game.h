@@ -43,6 +43,7 @@
 #include "Sounds/SoundManager.h"
 #include "ui/SkillTreeUI.h"
 #include "ui/SpellcraftUI.h"
+#include "tutorial/Tutorial.h"
 #include <future>
 #include <chrono>
 
@@ -345,6 +346,10 @@ namespace gl3 {
         std::vector<WorldPlanet> buildSandboxArenaPlanets() const;
         void renderSandboxPanel();
         void spawnSandboxEnemy(const EnemyArchetype& type);
+        void updateTutorial();
+        void renderTutorialPanel();
+        void spawnTutorialEnemies();
+        TutorialSnapshot makeTutorialSnapshot() const;
 
         void setupVEffects();
 
@@ -538,6 +543,12 @@ namespace gl3 {
         void requestSceneChange(SceneId id) { sceneManager.requestChange(id); }
         void setSandboxMode(bool enabled) { sandboxMode = enabled; }
         bool isSandboxMode() const { return sandboxMode; }
+        void setTutorialMode(bool enabled) {
+            tutorialMode = enabled;
+            tutorialStarted = false;
+            tutorialEnemiesSpawned = false;
+        }
+        bool isTutorialMode() const { return tutorialMode; }
 
         bool isGameplayInitialized() const { return gameplayInitialized; }
 
@@ -820,6 +831,11 @@ namespace gl3 {
 
         WaveManager waveManager;
         bool sandboxMode = false;
+        bool tutorialMode = false;
+        bool tutorialStarted = false;
+        bool tutorialEnemiesSpawned = false;
+        uint32_t castCount = 0;
+        Tutorial tutorial;
 
         void alignCameraRollToUp(const glm::vec3 &targetUp, float dt);
 
@@ -846,7 +862,10 @@ namespace gl3 {
             Main,
             Settings,
             SkillTree,
-            Spellcraft
+            Spellcraft,
+            SandboxOptions,
+            TutorialOptions,
+            Cheats
         };
 
         void applyMaterial9BurnAlongSegment(const glm::vec3 &from, const glm::vec3 &to, float radius);
@@ -1009,5 +1028,8 @@ namespace gl3 {
             lastFrameTime = static_cast<float>(glfwGetTime());
             deltaTime = 0.0f;
         }
+
+        void renderHudCard(const char* title, const char* body, const char* hint);
+        int cheatPlayerMode = 0;
     };
 }

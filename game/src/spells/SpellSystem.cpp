@@ -369,7 +369,11 @@ namespace gl3 {
             for (int x = 0; x < CHUNK_SIZE; ++x)
                 for (int y = 0; y < CHUNK_SIZE; ++y)
                     for (int z = 0; z < CHUNK_SIZE; ++z)
-                        solids += chunk->voxels(x, y, z).isSolid();
+                    {
+                        // count only the kind of voxel this spell can use
+                        const Voxel& v = chunk->voxels(x, y, z);
+                        solids += v.isSolid() && (v.type == 3) == baseFormationParams.fluid;
+                    }
             if (solids == 0) continue;
             solidCount += solids;
 
@@ -411,12 +415,7 @@ namespace gl3 {
 
             std::lock_guard<std::mutex> lk(spellApplyMutex);
 
-            // 1) Apply crater stamps (world mutation)
-            if (!r.craterStamps.empty() && ctx.chunks) {
-                CraterStampBatch::apply(ctx.chunks, r.craterStamps, -0.5f);
-            }
-
-            // 2) Mark touched chunks dirty
+            // 1) + 2) Remove the source voxels and mark touched chunks dirty
             const auto changed = CraterStampBatch::removeVoxels(ctx.chunks, r.craterStamps);
             if (ctx.markChunkModified) {
                 for (const auto &c: changed) ctx.markChunkModified(c);
@@ -533,7 +532,7 @@ namespace gl3 {
         finishedCubes.clear();
 
         for (AnimatedVoxel& voxel : animatedVoxels) {
-            if (voxel.fade > 0.0f) voxel.fade -= dt / voxel.fade;
+            if (voxel.fade > 0.0f) voxel.fade -= dt / voxel.fadeSeconds;
         }
 
         if (ctx.markChunkModified) {
@@ -819,7 +818,7 @@ namespace gl3 {
                 s.voxelsCleaned = true;
                 for (const uint64_t id : s.animatedVoxelIDs) {
                     const auto it = animatedVoxelIndexMap.find(id);
-                    if (it != animatedVoxelIndexMap.end()) animatedVoxels[it->second].fade = 0.15f;
+                    if (it != animatedVoxelIndexMap.end()) animatedVoxels[it->second].fadeSeconds = 0.15f;
                 }
                 forceCleanupSpellAnimatedVoxels(s);
             }

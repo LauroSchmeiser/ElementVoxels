@@ -80,7 +80,7 @@ namespace gl3 {
 
 
         const float panelW = 960.0f;
-        const float panelH = 740.0f;
+        const float panelH = 840.0f;
 
         ImGui::SetNextWindowPos(ImVec2((display.x - panelW) * 0.5f, (display.y - panelH) * 0.72f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_Always);
@@ -114,13 +114,14 @@ namespace gl3 {
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 24.0f);
 
-                ImGui::SetCursorPosY(120.0f);
+                ImGui::SetCursorPosY(250.0f);
 
-                // START BUTTON - The DrawTexturedMenuButton now handles hover sound internally
+                // START BUTTON
                 ImGui::SetCursorPosX((panelW - btnSize.x) * 0.5f);
                 if (DrawTexturedMenuButton("btn_start", "Start Game",
                                            (ImTextureID)(intptr_t)startBtnTex, btnSize)) {
                     game.setSandboxMode(false);
+                    game.setTutorialMode(false);
                     g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
                     game.requestSceneChange(SceneId::Loading);
                 }
@@ -132,6 +133,18 @@ namespace gl3 {
                                            (ImTextureID)(intptr_t)startBtnTex, btnSize)) {
                     g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
                     game.setSandboxMode(true);
+                    game.setTutorialMode(false);
+                    game.requestSceneChange(SceneId::Loading);
+                }
+
+                ImGui::Dummy(ImVec2(0.0f, 18.0f));
+
+                ImGui::SetCursorPosX((panelW - btnSize.x) * 0.5f);
+                if (DrawTexturedMenuButton("btn_tutorial", "Tutorial",
+                                           (ImTextureID)(intptr_t)startBtnTex, btnSize)) {
+                    g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
+                    game.setSandboxMode(false);
+                    game.setTutorialMode(true);
                     game.requestSceneChange(SceneId::Loading);
                 }
 

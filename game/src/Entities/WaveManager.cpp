@@ -235,81 +235,44 @@ namespace gl3 {
         enemiesRemaining = enemiesToSpawn;
     }
 
+    std::vector<EnemyArchetype> WaveManager::availableEnemyTypes() const
+    {
+        const auto make = [](const char* name, float hp, float speed, float mass, float radius,
+                             std::array<float, 3> cooldowns, int32_t weight) {
+            EnemyArchetype type;
+            type.name = name;
+            type.maxHP = hp;
+            type.moveSpeed = speed;
+            type.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
+            type.mass = mass;
+            type.radius = radius * VOXEL_SIZE;
+            type.cooldownsSec = cooldowns;
+            type.weight = weight;
+            return type;
+        };
+
+        const float hp = config.enemyBaseHealth;
+        return {
+                make("Basic", hp * 2, 10.0f, 50.0f, 2.5f, {4.0f, 0.0f, 0.0f}, 1),
+                make("Dasher", hp, 50.0f, 10.0f, 2.0f, {0.0f, 3.0f, 0.0f}, 2),
+                make("Consumer", hp * 3, 30.0f, 10.0f, 4.0f, {6.0f, 10.0f, 0.0f}, 3),
+                make("Burrower", hp * 3, 20.0f, 10.0f, 3.0f, {0.0f, 6.0f, 0.0f}, 2),
+                make("Water", hp * 3, 20.0f, 10.0f, 3.0f, {4.0f, 0.0f, 0.0f}, 2)
+        };
+    }
+
     void WaveManager::fillEnemyList(std::vector<EnemyArchetype>& enemies)
     {
         if (!enemyManager)
             return;
 
-        static EnemyArchetype basic;
-        basic.name = "Basic";
-        basic.maxHP = config.enemyBaseHealth * 2;
-        basic.moveSpeed = 10.0f;
-        basic.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
-        basic.mass = 50.0f;
-        basic.radius = 2.5f * VOXEL_SIZE;
-        basic.cooldownsSec = {4.0f, 0.0f, 0.0f};
-        basic.weight = 1;
-
-        static EnemyArchetype dasher;
-        dasher.name = "Dasher";
-        dasher.maxHP = config.enemyBaseHealth;
-        dasher.moveSpeed = 50.0f;
-        dasher.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
-        dasher.mass = 10.0f;
-        dasher.radius = 2.0f * VOXEL_SIZE;
-        dasher.cooldownsSec = {0.0f, 3.0f, 0.0f};
-        dasher.weight = 2;
-
-        static EnemyArchetype consumer;
-        consumer.name = "Consumer";
-        consumer.maxHP = config.enemyBaseHealth * 3;
-        consumer.moveSpeed = 30.0f;
-        consumer.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
-        consumer.mass = 10.0f;
-        consumer.radius = 4.0f * VOXEL_SIZE;
-        consumer.cooldownsSec = {6.0f, 10.0f, 0.0f};
-        consumer.weight = 3;
-
-        static EnemyArchetype burrower;
-        burrower.name = "Burrower";
-        burrower.maxHP = config.enemyBaseHealth * 3;
-        burrower.moveSpeed = 20.0f;
-        burrower.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
-        burrower.mass = 10.0f;
-        burrower.radius = 3.0f * VOXEL_SIZE;
-        burrower.cooldownsSec = {0.0f, 6.0f, 0.0f};
-        burrower.weight = 2;
-
-        static EnemyArchetype water;
-        water.name = "Water";
-        water.maxHP = config.enemyBaseHealth * 3;
-        water.moveSpeed = 20.0f;
-        water.shapeType = VoxelPhysicsBody::ShapeType::SPHERE;
-        water.mass = 10.0f;
-        water.radius = 3.0f * VOXEL_SIZE;
-        water.cooldownsSec = {4.0f, 0.0f, 0.0f};
-        water.weight = 2;
-
-        std::vector<EnemyArchetype> enemyTypes;
-
-        enemyTypes.push_back(basic);
-        enemyTypes.push_back(dasher);
-
-        if (currentWave > BOSS_WAVE_INTERVAL)
-        {
-            enemyTypes.push_back(consumer);
-        }
+        std::vector<EnemyArchetype> enemyTypes = availableEnemyTypes();
+        enemyTypes.resize(currentWave > BOSS_WAVE_INTERVAL ? 3 : 2);
 
         while (config.currentBudget < config.enemyBudget)
         {
-            std::uniform_int_distribution<size_t> distEnemies(
-                    0,
-                    enemyTypes.size() - 1
-            );
-
-            size_t enemyPos = distEnemies(rng);
-
-            const EnemyArchetype& selectedEnemy = enemyTypes[enemyPos];
+            std::uniform_int_distribution<size_t> distEnemies(0, enemyTypes.size() - 1);
+            const EnemyArchetype& selectedEnemy = enemyTypes[distEnemies(rng)];
 
             if (config.currentBudget + selectedEnemy.weight > config.enemyBudget)
             {

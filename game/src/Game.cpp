@@ -115,8 +115,6 @@ namespace gl3 {
         vtx.reserve(m.vertices.size());
         for (size_t i = 0; i < m.vertices.size(); ++i) {
             vtx.push_back({ m.vertices[i] / m.radius, m.normals[i] });
-            // NOTE: divide by m.radius to make it a unit sphere in object space
-            // so model scaling by radius works cleanly.
         }
 
         glGenVertexArrays(1, &previewSphereVAO);
@@ -939,7 +937,7 @@ namespace gl3 {
         }
 
         //std::cout<<waveManager.isWaveActive()<<" wave active!\n";
-        if (!waveManager.isWaveActive() && !sandboxMode) {
+        if (!waveManager.isWaveActive() && !sandboxMode&& !tutorialMode) {
             bool hasLivingEnemies = false;
             waveManager.update(deltaTime, cameraPos);
         }
@@ -959,7 +957,11 @@ namespace gl3 {
         }
 
         updatePhysics();
+        if (tutorialMode) {
+            updateTutorial();
+        }
         updateImpactEffects(deltaTime);
+
         updateChunkBurns(deltaTime);
 
         {
@@ -1511,8 +1513,12 @@ namespace gl3 {
         // HUD + pause menu overlay
         imguiLayer.beginFrame();
 
-        if (sandboxMode && !paused) {
-            renderSandboxPanel();
+        if (!paused) {
+            if (tutorialMode) {
+                renderTutorialPanel();
+            } else if (sandboxMode) {
+                renderSandboxPanel();
+            }
         }
 
         {
@@ -1686,6 +1692,30 @@ namespace gl3 {
             if (ImGui::Begin("PauseMenu", nullptr, flags))
             {
                 const ImVec2 btnSize(520.0f * 0.75f, 42.0f);
+                ImGui::SetNextWindowSize(ImVec2(520, 480), ImGuiCond_Always);
+
+                const auto menuButton = [&](const char* label, SoundID sound = SoundID::ButtonClick) {
+                    ImGui::Spacing();
+                    ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
+                    const bool clicked = ImGui::Button(label, btnSize);
+                    if (clicked) {
+                        g_SoundManager.playSound(sound, 1.0f, 1.0f, true, true, 4);
+                    }
+                    if (ImGui::IsItemHovered() && lastHoveredButton != label) {
+                        g_SoundManager.playSound(SoundID::ButtonHover, 1.0f, 1.0f, true, true, 4);
+                        lastHoveredButton = label;
+                    }
+                    return clicked;
+                };
+
+                const auto menuTitle = [](const char* title) {
+                    ImGui::SetWindowFontScale(1.8f);
+                    ImGui::SetCursorPosX((520.0f - ImGui::CalcTextSize(title).x) * 0.5f);
+                    ImGui::TextUnformatted(title);
+                    ImGui::SetWindowFontScale(1.0f);
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                };
 
                 if (pauseSubmenu == PauseSubmenu::Main)
                 {
@@ -1745,9 +1775,19 @@ namespace gl3 {
                         pauseSubmenu = PauseSubmenu::Spellcraft;
                     }
 
+                    if (tutorialMode) {
+                        if (menuButton("Tutorial Options")) pauseSubmenu = PauseSubmenu::TutorialOptions;
+                    } else if (sandboxMode) {
+                        if (menuButton("Sandbox Options")) pauseSubmenu = PauseSubmenu::SandboxOptions;
+                    } else {
+                        if (menuButton("Cheats")) pauseSubmenu = PauseSubmenu::Cheats;
+                    }
+
                     ImGui::Spacing();
                     ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
                     if (ImGui::Button("Back to Main Menu", btnSize)) {
+                        sandboxMode = false;
+                        tutorialMode = false;
                         g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true,4);
                         setPaused(false);
                         requestSceneChange(SceneId::MainMenu);
@@ -1803,6 +1843,88 @@ namespace gl3 {
                     }
 
                     ImGui::SetWindowFontScale(1.0f);
+                }
+                else if (pauseSubmenu == PauseSubmenu::SandboxOptions)
+                {
+                    menuTitle("Sandbox Options");
+
+                    ImGui::TextDisabled("Spawn enemy");
+                    const float spawnWidth = (btnSize.x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                    int column = 0;
+                    for (const auto& type : waveManager.availableEnemyTypes()) {
+                        if (column == 0) {
+                            ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
+                        } else {
+                            ImGui::SameLine();
+                        }
+                        if (ImGui::Button(type.name, ImVec2(spawnWidth, 34.0f))) {
+                            g_SoundManager.playSound(SoundID::ButtonClick, 1.0f, 1.0f, true, true, 4);
+                            spawnSandboxEnemy(type);
+                        }
+                        column = 1 - column;
+                    }
+
+                    ImGui::Spacing();
+                    ImGui::Separator();
+
+                    if (menuButton("Clear Enemies") && enemyManager) {
+                        std::vector<uint64_t> ids;
+                        for (const auto& e : enemyManager->all()) {
+                            if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
+                                ids.push_back(e.inst.bodyId);
+                            }
+                        }
+                        for (uint64_t id : ids) {
+                            enemyManager->destroyEnemy(id);
+                        }
+                    }
+                    if (menuButton("Reset Stage")) {
+                        setPaused(false);
+                        requestSceneChange(SceneId::Loading);
+                    }
+                    if (menuButton("Back", SoundID::MenuClose)) pauseSubmenu = PauseSubmenu::Main;
+                }
+                else if (pauseSubmenu == PauseSubmenu::TutorialOptions)
+                {
+                    menuTitle("Tutorial Options");
+
+                    if (menuButton("Restart Tutorial")) {
+                        setTutorialMode(true);
+                        setPaused(false);
+                        requestSceneChange(SceneId::Loading);
+                    }
+                    if (tutorial.stage() == Tutorial::Stage::Enemies && menuButton("Respawn Enemies")) {
+                        spawnTutorialEnemies();
+                    }
+                    if (menuButton(tutorial.stage() == Tutorial::Stage::Done ? "Finish Tutorial" : "Skip Tutorial")) {
+                        tutorialMode = false;
+                        setPaused(false);
+                        requestSceneChange(SceneId::MainMenu);
+                        g_SoundManager.playMusic(SoundID::MainMenuTheme, true, 1.0f);
+                    }
+                    if (menuButton("Back", SoundID::MenuClose)) pauseSubmenu = PauseSubmenu::Main;
+                }
+                else if (pauseSubmenu == PauseSubmenu::Cheats)
+                {
+                    menuTitle("Cheats");
+
+                    ImGui::TextDisabled("Player Mode");
+                    const char* modes[] = {"Normal", "Ghost Mode", "God Mode", "Reduced Damage"};
+                    for (int i = 0; i < IM_ARRAYSIZE(modes); ++i) {
+                        ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
+                        ImGui::RadioButton(modes[i], &cheatPlayerMode, i);
+                    }
+
+                    ImGui::Spacing();
+                    ImGui::Separator();
+
+                    ImGui::TextDisabled("Actions");
+                    menuButton("Unlock All");
+                    menuButton("Skip Wave");
+
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    if (menuButton("Back", SoundID::MenuClose)) pauseSubmenu = PauseSubmenu::Main;
                 }
                 else // Settings submenu
                 {
@@ -3482,8 +3604,7 @@ namespace gl3 {
         // Carve planets into chunks
         size_t solidVoxels = 0;
 
-        // DEBUG: Track how many chunks we create
-        if (sandboxMode) {
+        if (sandboxMode || tutorialMode) {
             worldPlanets = buildSandboxArenaPlanets();
         }
 
@@ -3584,7 +3705,7 @@ namespace gl3 {
             }
         });
 
-        return sandboxMode ? glm::vec3(0.0f, 30.0f, -60.0f) : spawnPosition;
+        return sandboxMode || tutorialMode ? glm::vec3(0.0f, 30.0f, -60.0f) : spawnPosition;
     }
 
     std::vector<Game::WorldPlanet> Game::buildSandboxArenaPlanets() const
@@ -3635,6 +3756,14 @@ namespace gl3 {
         water.color = {0.0f, 0.6f, 0.9f};
         planets.push_back(water);
 
+        WorldPlanet Sun;
+        Sun.worldPos = {120.0f, 650.0f, -60.0f};
+        Sun.radius = 100.0f;
+        Sun.type = 2;
+        Sun.material = 9;
+        Sun.color = {1.0f, 0.65f, 0.0f};
+        planets.push_back(Sun);
+
         return planets;
     }
 
@@ -3644,41 +3773,102 @@ namespace gl3 {
         enemyManager->spawn(type, cameraPos + getCameraFront() * 40.0f);
     }
 
-    void Game::renderSandboxPanel()
+    void Game::renderHudCard(const char* title, const char* body, const char* hint)
     {
-        ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Sandbox")) {
-            ImGui::TextUnformatted("Spawn enemy 40 units ahead:");
-            for (const auto& type : waveManager.availableEnemyTypes()) {
-                if (ImGui::Button(type.name)) {
-                    spawnSandboxEnemy(type);
-                }
-            }
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(ImVec2(display.x - 16.0f, display.y/3), ImGuiCond_Always, ImVec2(1.0f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.72f);
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 10.0f));
+
+        const ImGuiWindowFlags flags =
+                ImGuiWindowFlags_NoDecoration |
+                ImGuiWindowFlags_NoInputs |
+                ImGuiWindowFlags_NoSavedSettings |
+                ImGuiWindowFlags_NoFocusOnAppearing |
+                ImGuiWindowFlags_NoNav;
+
+        if (ImGui::Begin("##HudCard", nullptr, flags)) {
+            ImGui::SetWindowFontScale(1.6f);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
+            ImGui::TextWrapped("%s", title);
+            ImGui::PopStyleColor();
 
             ImGui::Separator();
-            if (ImGui::Button("Clear enemies") && enemyManager) {
-                std::vector<uint64_t> ids;
-                for (const auto& e : enemyManager->all()) {
-                    if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
-                        ids.push_back(e.inst.bodyId);
-                    }
-                }
-                for (uint64_t id : ids) {
-                    enemyManager->destroyEnemy(id);
-                }
-            }
-            if (ImGui::Button("Reset arena")) {
-                setPaused(false);
-                requestSceneChange(SceneId::Loading);
-            }
-            if (ImGui::Button("Back to main menu")) {
-                sandboxMode = false;
-                setPaused(false);
-                requestSceneChange(SceneId::MainMenu);
-                g_SoundManager.playMusic(SoundID::MainMenuTheme, true, 1.0f);
-            }
+
+            ImGui::SetWindowFontScale(1.3f);
+            ImGui::TextWrapped("%s", body);
+
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::TextDisabled("%s", hint);
         }
         ImGui::End();
+        ImGui::PopStyleVar(3);
+    }
+
+    void Game::renderTutorialPanel()
+    {
+        const std::string title = tutorial.title();
+        const std::string text = tutorial.text();
+        renderHudCard(
+                title.c_str(),
+                text.c_str(),
+                tutorial.stage() == Tutorial::Stage::Done
+                ? "Press ESC to finish the tutorial"
+                : "Press ESC for tutorial options");
+    }
+
+    void Game::renderSandboxPanel()
+    {
+        renderHudCard(
+                "Sandbox Mode",
+                "This is the sandbox mode. Feel free to experiment with any in-game systems. "
+                "Use the Sandbox Options in the pause menu to reset the stage, clear or spawn enemies.",
+                "Press ESC to pause");
+    }
+
+    void Game::updateTutorial()
+    {
+        if (!tutorialStarted) {
+            tutorial.start(makeTutorialSnapshot());
+            tutorialStarted = true;
+        }
+        if (tutorial.stage() == Tutorial::Stage::Enemies && !tutorialEnemiesSpawned) {
+            spawnTutorialEnemies();
+            tutorialEnemiesSpawned = true;
+        }
+        tutorial.update(makeTutorialSnapshot());
+    }
+
+    void Game::spawnTutorialEnemies()
+    {
+        if (!enemyManager) return;
+        const auto types = waveManager.availableEnemyTypes();
+        for (size_t i = 0; i < types.size(); ++i) {
+            const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(types.size());
+            const glm::vec3 offset(std::cos(angle) * 60.0f, 0.0f, std::sin(angle) * 60.0f);
+            enemyManager->spawn(types[i], cameraPos + offset);
+        }
+    }
+
+    TutorialSnapshot Game::makeTutorialSnapshot() const
+    {
+        TutorialSnapshot snapshot;
+        snapshot.playerPos = cameraPos;
+        snapshot.velocity = characterController ? characterController->getVelocity() : glm::vec3(0.0f);
+        snapshot.castCount = castCount;
+        snapshot.enemiesSpawned = tutorialEnemiesSpawned;
+        if (enemyManager) {
+            for (const auto& e : enemyManager->all()) {
+                if (e.inst.hp > 0.0f && !e.inst.pendingRemoval) {
+                    ++snapshot.aliveEnemies;
+                }
+            }
+        }
+        return snapshot;
     }
 
     void Game::setupImpactEffects()
@@ -4777,6 +4967,7 @@ void Game::update() {
                     resolvePlayerSpell(slot),
                     getCameraFront()
             );
+            ++castCount;
         }
     }
 
@@ -5367,7 +5558,8 @@ bool Game::shouldKeepChunkResident(
             if (coord != cachedCoord) {
                 cachedCoord = coord;
                 const auto* chunk = chunkManager->getChunk(ChunkCoord{coord.x, coord.y, coord.z});
-                cachedSlot = chunk ? static_cast<float>(chunk->gpuSlot) : 0.0f;
+                cachedSlot = chunk && chunk->gpuSlot != FixedGridChunkManager::INVALID_GPU_SLOT
+                             ? static_cast<float>(chunk->gpuSlot) : 0.0f;
             }
 
             // full size once in place, shrinking slightly while it dissolves
