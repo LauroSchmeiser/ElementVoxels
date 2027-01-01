@@ -669,6 +669,40 @@ namespace gl3 {
         state.position = newPosition;
     }
 
+    void CharacterController::updateGhost(float deltaTime, const glm::vec3 &moveInput, float swimVertical,
+                                          bool sprintInput, bool crouchInput,
+                                          const glm::vec3 &cameraForward, const glm::vec3 &cameraRight) {
+        state.isGrounded = false;
+        state.isSurfaceAdhered = false;
+        state.isCrouching = false;
+        state.isSprinting = sprintInput;
+        state.isAirSlamming = false;
+        state.airSlamAvailable = true;
+        state.adhesionTimer = 0.0f;
+        state.coyoteTime = 0.0f;
+        state.jumpBuffer = 0.0f;
+        state.isInFluid = false;
+        state.immersedMaterial = 0;
+        state.fluidDepth = 0.0f;
+        state.hasWorldContact = false;
+        state.currentContactMaterial = 0;
+        state.currentContactType = 0;
+        currentHeight = defaultHeight;
+
+        glm::vec3 input = moveInput;
+        if (crouchInput || swimVertical < -0.1f) {
+            input.y = -1.0f;
+        } else if (swimVertical > 0.1f) {
+            input.y = 1.0f;
+        }
+
+        const float speed = sprintInput ? settings.sprintSpeed : settings.walkSpeed;
+        state.velocity = calculateWishVelocity(input, cameraForward, cameraRight) * speed;
+        state.position += state.velocity * deltaTime;
+
+        updateOrientation(deltaTime);
+    }
+
     void CharacterController::performAirSlam() {
         if (!state.isGrounded && state.airSlamAvailable && !state.isAirSlamming) {
             g_SoundManager.playSound(SoundID::Jump, 1.0f, 1.0f);
@@ -708,8 +742,14 @@ namespace gl3 {
                                      bool jumpInput, bool sprintInput,
                                      bool crouchInput, const glm::vec2 &mouseDelta,
                                      const glm::vec3 &cameraForward, const glm::vec3 &cameraRight,
-                                     bool airResetInput) {
+                                     bool airResetInput, bool ghostMode) {
         state.lastApproachSpeed = 0.0f;
+        state.isGhost = ghostMode;
+        if (state.isGhost) {
+            updateGhost(deltaTime, moveInput, swimVertical, sprintInput, crouchInput,
+                        cameraForward, cameraRight);
+            return;
+        }
         if (state.isGrounded && !state.isInFluid) {
             state.coyoteTime = settings.coyoteTimeDuration;
         } else {
@@ -865,7 +905,7 @@ namespace gl3 {
             float &outPenetration,
             VoxelPhysicsBody **outBody
     ) const {
-        if (!physicsManager) return false;
+        if (state.isGhost || !physicsManager) return false;
 
         glm::vec3 up = getMovementUpDirection();
         float halfSegment = glm::max(0.0f, (currentHeight * 0.5f) - radius);
@@ -1221,7 +1261,7 @@ namespace gl3 {
     }
     bool CharacterController::checkCameraCollision(glm::vec3& cameraPos, float eyeRadius,
                                                    glm::vec3& outNormal, float& outPenetration) const {
-        if (!chunkManager) return false;
+        if (state.isGhost || !chunkManager) return false;
 
         const float clearance = glm::max(eyeRadius, 1.2f);   // keeps the near plane outside walls
         glm::vec3 normal = getUpDirection();
@@ -1236,7 +1276,7 @@ namespace gl3 {
     }
 
     void CharacterController::resolveCameraCollision(glm::vec3& cameraPos, float eyeRadius) const {
-        if (!chunkManager) return;
+        if (state.isGhost || !chunkManager) return;
 
         // Sweep from the body centre, which is always on the free side of a wall
         const glm::vec3 start = state.position;

@@ -672,8 +672,21 @@ namespace gl3 {
             playerDamageFeedback.push_back(feedback);
         }
 
+        enum PlayerMode{
+            NORMAL = 0,
+            GODMODE = 1,
+            GHOST = 2,
+            REDUCED_DAMAGE = 3
+        };
+
+        PlayerMode currentPlayerMode = PlayerMode::NORMAL;
+
         void applyPlayerDamage() {
             float sum = 0;
+            if(currentPlayerMode == PlayerMode::GODMODE|| currentPlayerMode == PlayerMode::GHOST)
+            {
+                playerDamageInstances.clear();
+            }
 
             for (auto &damageInstance: playerDamageInstances) {
                 sum += damageInstance.amount;
@@ -681,10 +694,15 @@ namespace gl3 {
 
             if (skillTree.GetPage(3).skills[2].level > 0 &&
                 sampleMaterialAtWorld(chunkManager.get(), characterController->getPosition()) == 6u) {
-                sum / 2.0f;
+                sum /= 2.0f;
             }
 
             playerDamageInstances.clear();
+
+            if(currentPlayerMode == PlayerMode::REDUCED_DAMAGE)
+            {
+                sum /= 10.0f;
+            }
 
             if (sum > maxDamagePerTimeframe) {
                 setPlayerHealth(maxDamagePerTimeframe);
@@ -1030,6 +1048,7 @@ namespace gl3 {
         }
 
         void renderHudCard(const char* title, const char* body, const char* hint);
-        int cheatPlayerMode = 0;
+
+        void renderWorldBorder(const glm::mat4& projectionView, const glm::vec3& playerPos);
     };
 }

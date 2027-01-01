@@ -18,7 +18,7 @@ namespace gl3 {
 
     class Tutorial {
     public:
-        enum class Stage : uint8_t { Move, Jump, Fall, Cast, Enemies, Done };
+        enum class Stage : uint8_t { Move, Run, Jump, Fall, Rotate, Cast, Resources, Interactions, Enemies, Done };
 
         void start(const TutorialSnapshot& snapshot);
         void update(const TutorialSnapshot& snapshot);

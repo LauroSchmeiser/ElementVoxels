@@ -1096,6 +1096,29 @@ namespace gl3 {
 
             renderTextureToScreen(currentTexture);
 
+            const float aspect = (windowHeight == 0)
+                                 ? static_cast<float>(windowWidth)
+                                 : static_cast<float>(windowWidth) / static_cast<float>(windowHeight);
+
+            const glm::mat4 projection = glm::perspective(
+                    glm::radians(
+                            (45.0f * (1.0f + smoothedFovSpeed / (characterController->settings.terminalVelocity / 4.0f)))
+                            * settings.fov
+                    ),
+                    aspect,
+                    nearPlane,
+                    farPlane
+            );
+
+            const glm::mat4 view = glm::lookAt(
+                    cameraPos,
+                    cameraPos + getCameraFront(),
+                    getCameraUp()
+            );
+
+
+            renderWorldBorder(projection * view, characterController->getPosition());
+
             renderGameplayUI();
 
             glEnable(GL_DEPTH_TEST);
@@ -1909,10 +1932,12 @@ namespace gl3 {
                     menuTitle("Cheats");
 
                     ImGui::TextDisabled("Player Mode");
-                    const char* modes[] = {"Normal", "Ghost Mode", "God Mode", "Reduced Damage"};
+                    const char* modes[] = {"Normal", "God Mode", "Ghost Mode", "Reduced Damage"};
                     for (int i = 0; i < IM_ARRAYSIZE(modes); ++i) {
                         ImGui::SetCursorPosX((520.0f - btnSize.x) * 0.5f);
-                        ImGui::RadioButton(modes[i], &cheatPlayerMode, i);
+                        if (ImGui::RadioButton(modes[i], currentPlayerMode == i)) {
+                            currentPlayerMode = static_cast<PlayerMode>(i);
+                        }
                     }
 
                     ImGui::Spacing();
@@ -1977,7 +2002,7 @@ namespace gl3 {
                         lastHoveredButton = brightnessBtnId;
                     }
 
-                    changed |= ImGui::SliderFloat("Field of View", &settings.fov, 1.0f, 2.0f, "%.2f");
+                    changed |= ImGui::SliderFloat("Field of View", &settings.fov, 0.5f, 1.5f, "%.2f");
                     const char* fovBtnId = "settings_fov";
                     if (ImGui::IsItemHovered() && lastHoveredButton != fovBtnId) {
                         g_SoundManager.playSound(SoundID::ButtonHover, 1.0f, 1.0f, true, true, 4);
@@ -4038,7 +4063,7 @@ namespace gl3 {
                         }
                     }
                     characterController->update(subDt, moveInput, swimVertical, jump, sprint, crouch, mouseDelta, cameraForward,
-                                                cameraRight, airSlam);
+                                                cameraRight, airSlam, currentPlayerMode == PlayerMode::GHOST);
                 }
                 jump = false;
             }
@@ -4822,14 +4847,26 @@ void Game::update() {
         SoLoud::handle musicHandle = g_SoundManager.playMusic(SoundID::MainMenuTheme, true, 1.0f);
     }
     {
-        glm::vec3 dir = characterController->getPosition();
-        float dist = glm::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-        if (dist > VOXEL_SIZE * CHUNK_SIZE * WORLD_RADIUS_CHUNKS * 2.0f) {
+        const glm::vec3 playerPos = characterController->getPosition();
+        const float chunkWorld = CHUNK_SIZE * VOXEL_SIZE;
+        const glm::vec3 worldMin(-chunkManager->radius() * chunkWorld);
+        const glm::vec3 worldMax((chunkManager->radius() + 1) * chunkWorld);
+
+        const glm::vec3 outside = glm::max(
+                glm::max(worldMin - playerPos, playerPos - worldMax),
+                glm::vec3(0.0f)
+        );
+
+        const float distanceOutside = glm::max(outside.x, glm::max(outside.y, outside.z));
+
+        if (distanceOutside > 0.0f) {
+            const float damagePerSecond = 2.25f * distanceOutside / chunkWorld;
+
             g_SoundManager.playSound(SoundID::Suffocate);
             registerPlayerDamage({
-                                         2.25f * deltaTime,
-                                         dir,
-                                         (float) glfwGetTime(),
+                                         damagePerSecond * deltaTime,
+                                         playerPos,
+                                         static_cast<float>(glfwGetTime()),
                                          5.5f
                                  });
         }
@@ -9049,5 +9086,53 @@ bool Game::shouldKeepChunkResident(
 
     SkillTreeUI Game::getSkillTree() {
         return skillTree;
+    }
+
+    void Game::renderWorldBorder(const glm::mat4 &projectionView, const glm::vec3 &playerPos) {
+        const float fadeDistance = 450.0f;
+        const float chunkWorld = CHUNK_SIZE * VOXEL_SIZE;
+        const glm::vec3 worldMin(-chunkManager->radius() * chunkWorld);
+        const glm::vec3 worldMax((chunkManager->radius() + 1) * chunkWorld);
+
+        const glm::vec3 toEdge = glm::min(playerPos - worldMin, worldMax - playerPos);
+        if (glm::min(toEdge.x, glm::min(toEdge.y, toEdge.z)) > fadeDistance) return;
+
+        static Shader shader(resolveAssetPath("shaders/world_border.vert"),
+                             resolveAssetPath("shaders/world_border.frag"));
+        static GLuint vao = 0;
+        if (vao == 0) glGenVertexArrays(1, &vao);
+
+        const GLboolean blendWasOn = glIsEnabled(GL_BLEND);
+        const GLboolean cullWasOn = glIsEnabled(GL_CULL_FACE);
+        GLboolean depthMask = GL_TRUE;
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_CULL_FACE);
+        glDepthMask(GL_FALSE);
+
+        shader.use();
+        GLint program = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+
+        glUniformMatrix4fv(glGetUniformLocation(program, "uProjectionView"), 1, GL_FALSE, glm::value_ptr(projectionView));
+        glUniform3fv(glGetUniformLocation(program, "uWorldMin"), 1, glm::value_ptr(worldMin));
+        glUniform3fv(glGetUniformLocation(program, "uWorldMax"), 1, glm::value_ptr(worldMax));
+        glUniform3fv(glGetUniformLocation(program, "uPlayerPos"), 1, glm::value_ptr(playerPos));
+        glUniform3f(glGetUniformLocation(program, "uColor"), 1.0f, 0.05f, 0.05f);
+        glUniform1f(glGetUniformLocation(program, "uFadeDistance"), fadeDistance);
+        glUniform1f(glGetUniformLocation(program, "uGridSpacing"), 4.0f * VOXEL_SIZE);
+        glUniform1f(glGetUniformLocation(program, "uLineWidth"), 1.5f);
+        glUniform1f(glGetUniformLocation(program, "uLineAlpha"), 0.7f);
+        glUniform1f(glGetUniformLocation(program, "uFillAlpha"), 0.06f);
+
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+        glBindVertexArray(0);
+
+        glDepthMask(depthMask);
+        if (!blendWasOn) glDisable(GL_BLEND);
+        if (cullWasOn) glEnable(GL_CULL_FACE);
     }
 }

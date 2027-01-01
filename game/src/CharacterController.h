@@ -108,6 +108,8 @@ namespace gl3 {
         uint32_t immersedMaterial = 0;
         float fluidDepth = 1.0f;
         glm::vec3 fluidNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+
+        bool isGhost = false;
     };
 
     class CharacterController {
@@ -160,6 +162,9 @@ namespace gl3 {
         void accelerate(const glm::vec3& wishDir, float wishSpeed,
                         float accel, float deltaTime);
         void move(float deltaTime);
+        void updateGhost(float deltaTime, const glm::vec3& moveInput, float swimVertical,
+                         bool sprintInput, bool crouchInput,
+                         const glm::vec3& cameraForward, const glm::vec3& cameraRight);
 
         // NEW: Air slam functions
         void performAirSlam();
@@ -198,7 +203,7 @@ namespace gl3 {
                     const glm::vec2& mouseDelta,
                     const glm::vec3& cameraForward,
                     const glm::vec3& cameraRight,
-                    bool airResetInput);
+                    bool airResetInput, bool ghostMode);
 
         // Getters
         glm::vec3 getPosition() const { return state.position; }
